@@ -59,10 +59,9 @@ final class MapRouteExecutor {
                 }
                 if point.type == "teleport" {
                     if controller != nil {
-                        let label = point.fields["point_ext_params"]?.object?["description"]?.string ?? ""
-                        let coordinates = String(format: "%.0f，%.0f", point.x, point.y)
-                        status("\(route.name) · 第 \(index + 1) 点 · 请手动传送 \(label)（\(coordinates)），90 秒内落地后自动继续。")
-                        lastPosition = try await teleporter.waitForManualArrival(at: point)
+                        lastPosition = try await teleporter.waitForManualArrival(at: point) { hint in
+                            status("第 \(index + 1) 点 · \(hint)")
+                        }
                     } else {
                         lastPosition = try await teleporter.teleport(to: point)
                     }
@@ -80,13 +79,18 @@ final class MapRouteExecutor {
             } catch let recovered as MapRouteRecovered {
                 throw recovered
             } catch {
-                throw MapRouteError("\(route.name)第 \(index + 1) 点 · \(error.localizedDescription)")
+                throw MapRouteError("\(route.name)第 \(index + 1) 点 · \(error.localizedDescription)",
+                                    retryable: (error as? MapRouteError)?.retryable ?? true)
             }
         }
     }
 
     private func healIfNeeded(near point: MapRoutePoint) async throws {
-        guard try await gameActions.needsHealing() else { return }
+        guard try await gameActions.needsHealing(allowReviveClick: controller == nil) else { return }
+        // 手柄不能操作键鼠传送面板。只有识别到低血量或复苏提示时才中断。
+        if controller != nil {
+            throw MapRouteError("检测到低血量或复苏提示，手柄路线已停止。请手动恢复后重新运行。", retryable: false)
+        }
         status("低血量，正前往七天神像。")
         let current = lastPosition.map { MapRoutePoint(x: $0.x, y: $0.y) } ?? point
         _ = try await teleporter.teleport(to: current, only: "Goddess")

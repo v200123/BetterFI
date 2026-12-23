@@ -6,6 +6,8 @@ import Observation
 @Observable
 final class MapWorkspace {
     var route = MapRoute()
+    /// 在路线页保留最近的执行反馈，避免实时触发器覆盖失败原因和传送提示。
+    var executionMessage: String?
     var options: MapRouteOptions
     var groups: [MapDispatchGroup]
     var records: [MapRouteRunRecord]
@@ -24,6 +26,7 @@ final class MapWorkspace {
     func newRoute() {
         let scene = route.mapName
         let method = route.matchingMethod
+        executionMessage = nil
         route = MapRoute()
         route.mapName = scene
         route.matchingMethod = method
@@ -33,6 +36,7 @@ final class MapWorkspace {
 
     func open(_ url: URL) throws {
         let imported = try MapRouteLibrary.read(url)
+        executionMessage = nil
         route = imported
         editingFile = url
         selectedPoint = route.points.first?.id

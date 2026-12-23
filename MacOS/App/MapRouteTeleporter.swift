@@ -91,27 +91,44 @@ final class MapRouteTeleporter {
     }
 
     /// 手柄模式仅观察画面，不在手柄界面发送 M 或模拟鼠标拖动。
-    func waitForManualArrival(at point: MapRoutePoint) async throws -> MapPlayerPosition {
+    func waitForManualArrival(at point: MapRoutePoint, report: (String) -> Void) async throws -> MapPlayerPosition {
         let catalog = try MapTeleportCatalog.load()
         let anchor = catalog.nearest(to: point, on: scene)?.1
         let target = Self.landingPoint(for: point, anchor: anchor)
+        let label = point.fields["point_ext_params"]?.object?["description"]?.string ?? "路线传送点"
+        let coordinates = String(format: "X %.0f、Y %.0f", target.x, target.y)
         let deadline = ContinuousClock.now + .seconds(90)
         var previous: MapPlayerPosition?
+        var detail = "等待小地图定位"
+        report("\(label) · 落地点 \(coordinates) · 请手动传送，90 秒内确认位置后继续。")
         while ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(550))
             let frame = try await game.capture()
-            // 地图和加载画面可能包含相同地形。连续两帧识别到稳定朝向和落点才继续。
+            // 地图和加载画面可能包含相同地形。连续两帧识别到有效朝向和稳定落点才继续。
             guard try await !inspect(frame).isMapOpen,
                   let position = try await worker.recognize(MapPlayerPosition?.self,
-                      command: previous == nil ? .relocate : .locate, image: frame),
-                  position.confidence >= 0.2, position.distance(to: target) <= 12 else {
+                      command: previous == nil ? .relocate : .locate, image: frame) else {
+                previous = nil
+                continue
+            }
+            let distance = position.distance(to: target)
+            if distance > 12 || position.confidence < 0.2 {
+                let next = distance > 12
+                    ? String(format: "距落地点约 %.0f 米，请手动传送到目标锚点", distance)
+                    : "已接近落地点，无法确认朝向，请锁定小地图方向"
+                if next != detail {
+                    detail = next
+                    report("\(label) · \(coordinates) · \(detail)。")
+                }
                 previous = nil
                 continue
             }
             if let previous, hypot(position.x - previous.x, position.y - previous.y) <= 3 { return position }
             previous = position
+            detail = "已进入落点范围，等待第二帧确认"
+            report("\(label) · \(detail)。")
         }
-        throw MapRouteError("未确认手动传送落地，请核对锚点、小地图方向锁定和游戏主界面。")
+        throw MapRouteError("等待传送超时。\(label) · \(coordinates) · \(detail)。")
     }
 
     /// 内置坐标按 Y、高度、X 存储。仅在靠近该图标时使用校正，保留自定义精确位置。

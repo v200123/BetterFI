@@ -69,6 +69,9 @@ struct MapTrackingView: View {
                 Text("在原神内按 Control–Option–R 添加路径点。").foregroundStyle(.secondary)
             }
 
+            if let message = maps.executionMessage {
+                Text(message).font(.callout).lineLimit(3).textSelection(.enabled)
+            }
             MapRoutePointList(workspace: maps)
                 .disabled(model.hasExclusiveTask)
         }

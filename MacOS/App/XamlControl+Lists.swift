@@ -52,6 +52,13 @@ extension XamlControl {
                 }
             }
         case "TreeList" where page == "MapPathingPage":
+            if let message = session.model.maps.executionMessage {
+                Text(message)
+                    .font(fluentFont(13))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
             ForEach(session.routeFiles, id: \.self) { file in
                 collectionRow(selected: session.selectedRouteFile == file, action: {
                     session.selectedRouteFile = file

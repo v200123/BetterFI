@@ -1988,17 +1988,28 @@ final class GameProbeModel {
     /// 地图页、调度器和脚本共用原有的单任务槽和取消入口。
     func startRoute(_ route: MapRoute) {
         guard canStartMapTask else { return }
+        maps.executionMessage = nil
         let options = maps.options
         do {
             let controller = try routeController(for: route, options: options)
             try MapRouteActions.validate(route, options: options, controller: controller)
         } catch {
-            status = error.localizedDescription
+            showMapError(error)
             return
         }
         run(allowWhilePicking: true) { app in
-            let game = try await self.prepareMapGame(app)
-            try await self.executeRoute(route, options: options, game: game)
+            self.maps.executionMessage = "正在准备「\(route.name)」，请切回原神。"
+            do {
+                let game = try await self.prepareMapGame(app)
+                try await self.executeRoute(route, options: options, game: game)
+                self.maps.executionMessage = self.status
+            } catch is CancellationError {
+                self.maps.executionMessage = "已取消「\(route.name)」。"
+                throw CancellationError()
+            } catch {
+                self.showMapError(error)
+                throw error
+            }
         }
     }
 
@@ -2121,7 +2132,11 @@ final class GameProbeModel {
         resumeRealtimeIfReady()
     }
 
-    func showMapError(_ error: any Error) { status = error.localizedDescription }
+    /// 右键执行时主窗口显示提示，编辑器内保留具体错误以便核对设置。
+    func showMapError(_ error: any Error) {
+        maps.executionMessage = error.localizedDescription
+        showToast(error.localizedDescription)
+    }
 
     private func prepareMapGame(_ app: NSRunningApplication) async throws -> MapGameSession {
         let windowID = captureConnection?.window.id
@@ -2157,6 +2172,7 @@ final class GameProbeModel {
         while true {
             let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options, controller: controller) {
                 self.status = $0
+                self.maps.executionMessage = $0
             } pick: { image in
                 try Task.checkCancellation()
                 self.frame = image
@@ -2185,7 +2201,7 @@ final class GameProbeModel {
                 status = "回血后从首个传送点重试「\(route.name)」。"
                 continue
             } catch {
-                if attempt == retries {
+                if attempt == retries || (error as? MapRouteError)?.retryable == false {
                     try maps.appendRun(route, account: options.account, succeeded: false, detail: error.localizedDescription)
                     throw error
                 }

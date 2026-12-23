@@ -4,7 +4,14 @@ import Foundation
 struct MapRouteError: LocalizedError {
     let message: String
 
-    init(_ message: String) { self.message = message }
+    /// 需要玩家处理的情况应直接停下，不重复启动路线。
+    let retryable: Bool
+
+    /// 普通识别失败沿用路线的重试次数。
+    init(_ message: String, retryable: Bool = true) {
+        self.message = message
+        self.retryable = retryable
+    }
 
     var errorDescription: String? { message }
 }

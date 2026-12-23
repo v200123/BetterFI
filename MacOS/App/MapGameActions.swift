@@ -104,7 +104,7 @@ final class MapGameActions {
     }
 
     /// 用原版低血量像素位置或复苏按钮确认需要恢复。
-    func needsHealing() async throws -> Bool {
+    func needsHealing(allowReviveClick: Bool) async throws -> Bool {
         let frame = try await game.capture()
         // 联机全队倒下后派蒙图标仍在，先检查复苏按钮，再看主界面血条。
         if let revive = try await text.reviveButton(in: frame) {
@@ -114,6 +114,8 @@ final class MapGameActions {
                   hypot(confirmed.x - revive.x, confirmed.y - revive.y) <= 0.025 else {
                 throw MapRouteError("复苏按钮已消失或移动，已停止路线。")
             }
+            // 手柄界面只复核提示，不向屏幕坐标发鼠标事件。
+            guard allowReviveClick else { return true }
             try await game.click(confirmed.location)
             _ = try await wait(for: \.main, named: "复苏后主界面", attempts: 60)
             return true

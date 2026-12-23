@@ -13,10 +13,10 @@ struct MapRouteController {
         guard !needsPickup || pickEnabled else {
             throw MapRouteError("请在手柄适配中开启手柄拾取，或关闭路线自动拾取并移除周围拾取动作。")
         }
-        guard options.partyName.isEmpty, !options.recoverAtStatue, (options.varesaSlot ?? 0) == 0,
-              options.gadgetIntervalSeconds == 0 else {
-            throw MapRouteError("手柄路线请留空队伍名称，关闭神像回血、瓦雷莎赶路和定时小道具。")
-        }
+        // 神像选项在手柄模式下只检查血量，实际需要恢复时才停止路线。
+        guard options.partyName.isEmpty else { throw MapRouteError("手柄跑图暂不支持自动换队，请清空运行设置中的队伍名称。") }
+        guard (options.varesaSlot ?? 0) == 0 else { throw MapRouteError("手柄跑图请将「瓦雷莎赶路」改为「未指定」。") }
+        guard options.gadgetIntervalSeconds == 0 else { throw MapRouteError("手柄跑图请将「定时使用小道具」设为 0 秒。") }
         if options.guardianSlot > 0 && options.walkingSlot > 0 && options.guardianIntervalSeconds > 0 {
             _ = try Self(layout: layout).skillKey()
         }

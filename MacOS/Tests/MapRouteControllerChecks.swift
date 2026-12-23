@@ -14,6 +14,11 @@ struct MapRouteControllerChecks {
                                                       needsPickup: true, pickEnabled: false)
         precondition(disabled == nil)
         options.useController = true
+        // 复现已保存的神像回血设置，手柄模式只在实际需要恢复时停止。
+        options.recoverAtStatue = true
+        options.walkingSlot = 1
+        options.guardianSlot = 4
+        options.cooldownHours = 24
         precondition((try? MapRouteController.resolve(options: options, enabled: false, layout: .keyboardOnly,
                                                        needsPickup: true, pickEnabled: true)) == nil)
         precondition((try? MapRouteController.resolve(options: options, enabled: true, layout: .keyboardMouse,
@@ -63,7 +68,8 @@ struct MapRouteControllerChecks {
                 let file = URL(fileURLWithPath: path)
                 let sample = try MapRoute(data: Data(contentsOf: file))
                 try MapRouteActions.validate(sample, options: options, controller: controller)
-                precondition(sample.autoPickEnabled(true) && !sample.autoPickEnabled(false))
+                let allowPickup = sample.config["realtime_triggers"]?.object?["AutoPick"] != .bool(false)
+                precondition(sample.autoPickEnabled(true) == allowPickup && !sample.autoPickEnabled(false))
                 print("\(layout.title) \(file.lastPathComponent) · \(sample.points.count) 点")
             }
         }

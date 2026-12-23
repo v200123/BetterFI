@@ -32,7 +32,11 @@ struct MapRouteSettingsView: View {
                 Stepper("生存位战技间隔 \(options.guardianIntervalSeconds) 秒", value: $options.guardianIntervalSeconds, in: 0...120)
                 Toggle("长按生存位战技", isOn: $options.guardianHold)
                 Stepper("定时使用小道具 \(options.gadgetIntervalSeconds) 秒", value: $options.gadgetIntervalSeconds, in: 0...300)
-                Toggle("提瓦特低血量时前往七天神像", isOn: $options.recoverAtStatue)
+                if options.useController == true {
+                    Toggle("提瓦特低血量时停止并提示手动回血", isOn: $options.recoverAtStatue)
+                } else {
+                    Toggle("提瓦特低血量时前往七天神像", isOn: $options.recoverAtStatue)
+                }
                 slot("纳西妲", selection: $options.nahidaSlot)
                 slot("莉奈娅", selection: $options.linneaSlot)
                 slot("水元素采集", selection: $options.hydroSlot, automatic: true)
