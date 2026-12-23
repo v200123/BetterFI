@@ -13,6 +13,12 @@ final class MapMaskModel {
     var navigation: MapRouteNavigation?
     /// 即使没有订阅资源点，路线也需要实时投影。
     var hasOverlay: Bool { enabled || navigation != nil }
+    /// 无可见内容时无需为地图单独维持截图流，点位加载完成后再参与取帧。
+    var hasMapContent: Bool { navigation != nil || (enabled && (!points.isEmpty || needsMiniMapHUD)) }
+    /// 默认节省 CPU 与常驻内存。关闭后保留原有追踪频率和全图索引。
+    var lowLoad = UserDefaults.standard.object(forKey: "MapMask.LowLoad") as? Bool ?? true {
+        didSet { defaults.set(lowLoad, forKey: Self.prefix + "LowLoad") }
+    }
 
     var enabled = UserDefaults.standard.bool(forKey: "MapMask.Enabled") {
         didSet { defaults.set(enabled, forKey: Self.prefix + "Enabled") }

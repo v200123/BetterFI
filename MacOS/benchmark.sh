@@ -35,7 +35,7 @@ fi
 # 只生成测试画面，无需预先构建应用或连接游戏。
 if [[ "${1:-}" == "--map-input" ]]; then
     xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
-        "$project_dir"/App/{MapRecognitionWorker,MapMaskProjection,MapRouteError,MapRouteScene}.swift \
+        "$project_dir"/App/{MapRecognitionWorker,MapMaskCadence,MapMaskProjection,MapRouteError,MapRouteScene}.swift \
         "$project_dir/Tests/MapRecognitionInputChecks.swift" -o "$project_dir/bin/MapRecognitionInputChecks"
     "$project_dir/bin/MapRecognitionInputChecks"
     exit 0

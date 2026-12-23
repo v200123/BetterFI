@@ -28,6 +28,10 @@ actor MapRecognitionWorker {
         case mapMaskWithHUD = 16
         /// 两个方形裁剪区并排发送，匹配相对位置。
         case guideMapOffset = 17
+        /// 实时点位遮罩使用同样的完整画面，允许释放暂时不用的全图搜索索引。
+        case mapMaskEconomy = 18
+        /// 原尺寸左侧与顶部，两张 JPEG 之间按左侧字节数分隔。
+        case mapMaskStrips = 19
     }
 
     private let scene: MapRouteScene
@@ -126,7 +130,35 @@ actor MapRecognitionWorker {
         }
     }
 
+    /// 仅在识别进程无需归一化的横屏尺寸使用分区。
+    nonisolated static func supportsMaskStrips(_ image: CGImage) -> Bool {
+        (800...1920).contains(image.width) && (450...1440).contains(image.height) && image.width > image.height
+    }
+
+    /// 左侧覆盖触屏小地图、缩放和设置按钮。顶部覆盖标题栏和右上角关闭控件。
+    /// 保留 JPEG 编码块余量，不缩放原始像素。超宽屏仍走原始的整图归一化。
+    nonisolated static func maskStrips(_ image: CGImage) -> (left: CGImage, top: CGImage)? {
+        let w = image.width, h = image.height
+        guard supportsMaskStrips(image) else { return nil }
+        let left = (w + 2) / 3 + 16
+        let top = h / 10 + (w + 15) / 16 + 16
+        guard let sidebar = image.cropping(to: CGRect(x: 0, y: 0, width: left, height: h)),
+              let header = image.cropping(to: CGRect(x: 0, y: 0, width: w, height: top)) else { return nil }
+        return (sidebar, header)
+    }
+
     private func encode(_ image: CGImage, command: Command) throws -> Data {
+        if command == .mapMaskStrips {
+            guard let strips = Self.maskStrips(image) else { throw MapRouteError("无法读取地图分区。") }
+            let left = try encode(strips.left, command: .mapMaskEconomy)
+            let top = try encode(strips.top, command: .mapMaskEconomy)
+            var length = UInt32(left.count).littleEndian
+            var data = Data(capacity: 4 + left.count + top.count)
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(left)
+            data.append(top)
+            return data
+        }
         let sample = switch command {
         case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
         default: Self.mapInput(image, command: command)

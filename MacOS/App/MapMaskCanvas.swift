@@ -3,12 +3,18 @@ import AppKit
 /// 绘制已定位的点位，只有按住 Option 时才处理大地图标点上的鼠标事件。
 @MainActor
 final class MapMaskCanvas: NSView {
-    struct Marker {
+    struct Marker: Equatable {
         let id: Int
         let location: CGPoint
         let size: CGFloat
         let icon: NSImage?
         let tint: NSColor
+
+        /// 按顺序比较可见图标。异步载入的新图标也必须触发一次重绘。
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id == rhs.id && lhs.location == rhs.location && lhs.size == rhs.size
+                && lhs.icon === rhs.icon && lhs.tint == rhs.tint
+        }
 
         /// 与实际绘制的圆共用中心和大小，排除外沿的一点描边。
         var hitCircle: MapMaskProjection.HitCircle {
@@ -16,21 +22,62 @@ final class MapMaskCanvas: NSView {
         }
     }
 
-    var markers: [Marker] = [] { didSet { needsDisplay = true } }
+    var markers: [Marker] = [] { didSet { if markers != oldValue { invalidateMap(mapArea) } } }
     /// 只读导航不创建鼠标热区。
-    var route: RouteDrawing? { didSet { needsDisplay = true } }
-    var isMiniMap = false
+    var route: RouteDrawing? {
+        didSet {
+            guard !sameDrawing(route, oldValue) else { return }
+            invalidateMap(mapArea, caption: route?.caption != oldValue?.caption)
+        }
+    }
+    var isMiniMap = false { didSet { if isMiniMap != oldValue { needsDisplay = true } } }
     /// 锁定朝北的小地图边缘方位。
-    var compassArea: CGRect? { didSet { if compassArea != oldValue { needsDisplay = true } } }
+    var compassArea: CGRect? {
+        didSet {
+            guard compassArea != oldValue else { return }
+            // 方位锚点可能与当前圆框不同，开关方位还会改变路线说明的位置。
+            invalidateMap(oldValue)
+            invalidateMap(compassArea)
+            if route != nil { invalidateMap(mapArea, caption: true) }
+        }
+    }
     /// 主播相对玩家的偏移，以小地图直径为单位，向右、向下为正。
-    var guideOffset: CGPoint? { didSet { needsDisplay = true } }
+    var guideOffset: CGPoint? { didSet { if guideOffset != oldValue { invalidateMap(mapArea) } } }
     /// 实际游戏画面中的地图范围，边缘图标不会盖住标题栏。
-    var mapArea: CGRect?
+    var mapArea: CGRect? {
+        didSet {
+            guard mapArea != oldValue else { return }
+            // 只显示已锁定的方位时，圆框检测的轻微波动不会改变任何像素。
+            guard route != nil || !markers.isEmpty || guideOffset != nil else { return }
+            invalidateMap(oldValue, caption: route != nil)
+            invalidateMap(mapArea, caption: route != nil)
+        }
+    }
     /// 第一个候选是实际点击的图标，其余为被遮挡的可选点位。
     var onMarker: (([Marker], Bool) -> Void)?
     override var isFlipped: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// 静止帧仍会更新导航进度，比较实际绘制内容，避免漏掉跳点、距离或虚实线变化。
+    private func sameDrawing(_ a: RouteDrawing?, _ b: RouteDrawing?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return a.caption == b.caption && a.next == b.next && a.targets == b.targets
+            && a.fights == b.fights && a.teleports == b.teleports
+            && a.segments.elementsEqual(b.segments) {
+                $0.start == $1.start && $0.end == $1.end && $0.passed == $1.passed
+            }
+    }
+
+    /// 大地图仍按整窗刷新。小地图为圆外方位字及阴影留边，进度条变化时覆盖旧文字的完整宽度。
+    private func invalidateMap(_ area: CGRect?, caption: Bool = false) {
+        guard isMiniMap else { needsDisplay = true; return }
+        guard let area else { return }
+        setNeedsDisplay(area.insetBy(dx: -40, dy: -40).integral)
+        if caption {
+            setNeedsDisplay(CGRect(x: bounds.minX, y: floor(area.maxY), width: bounds.width, height: 64))
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

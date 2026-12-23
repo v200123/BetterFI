@@ -294,7 +294,7 @@ final class GameProbeModel {
     }
 
     private var mapMaskActive: Bool {
-        ((mapMaskRunRequested && mapMask.enabled) || (mapMask.navigation != nil && maskWindow[.enabled]))
+        maskWindow[.enabled] && mapMask.hasMapContent && (mapMaskRunRequested || mapMask.navigation != nil)
             && captureConnection?.window.isGame != false
     }
 
@@ -540,7 +540,7 @@ final class GameProbeModel {
         maskWindow.set(option, enabled: enabled)
         if option == .enabled {
             applyMaskVisibility()
-            if mapMask.navigation != nil { resumeRealtimeIfReady() }
+            resumeRealtimeIfReady()
         }
         if !maskWindow[.enabled] || !maskWindow[.log] {
             statusLog = GameStatusLog()
@@ -1080,13 +1080,19 @@ final class GameProbeModel {
             if status != message { status = message }
         }
 
+        // 临时切窗保留索引，长时间离开或关闭地图时独立释放地图进程。
+        var backgroundSince: ContinuousClock.Instant?
         while !app.isTerminated, !maps.isRecording, hasRealtimeTriggers {
             try Task.checkCancellation()
+            if !mapMaskActive { await mapMask.releaseIfNeeded() }
             if storyActive { await story.prepare() }
             guard PlayCoverGame.isForeground(app) else {
                 story.reset()
                 quickTeleport.reset()
                 mapMask.reset()
+                if let backgroundSince {
+                    if ContinuousClock.now - backgroundSince >= .seconds(15) { await mapMask.releaseIfNeeded() }
+                } else { backgroundSince = .now }
                 skillCooldown.reset()
                 autoEat.reset()
                 let message = storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive
@@ -1097,6 +1103,7 @@ final class GameProbeModel {
                 continue
             }
 
+            backgroundSince = nil
             let preferredID = preferredGameWindowID
             let runStory = storyActive
             let runTeleport = quickTeleportActive
@@ -1348,10 +1355,14 @@ final class GameProbeModel {
                     }
                     let frameRateRevision = pickFrameRateRevision
                     let rewardsOnly = runRewards && !picking && !runStory && !runTeleport && !runMapMask && !runSkillCooldown && !runAutoEat
-                    let framesPerSecond = Int32(rewardsOnly ? 2 : picking ? pickFrameRate : (runSkillCooldown ? 30 : 20))
+                    // 只在地图独占截图流时降低采集帧率，不改变拾取、剧情和冷却的响应速度。
+                    let mapOnly = runMapMask && !picking && !runStory && !runTeleport && !runSkillCooldown && !runAutoEat && !runRewards
+                    let lightCapture = mapOnly && self.mapMask.lowLoad
+                    let framesPerSecond = Int32(rewardsOnly ? 2 : picking ? pickFrameRate : (runSkillCooldown ? 30 : lightCapture ? 12 : 20))
                     // 单独结束旧捕获流，让窗口、识别进程和各触发器的状态留在本轮。
                     let isCaptureCurrent: @MainActor () -> Bool = {
                         isCurrent() && (!picking || self.pickFrameRateRevision == frameRateRevision)
+                            && (!mapOnly || self.mapMask.lowLoad == lightCapture)
                     }
                     do {
                         try await PickFrameStream.run(source: source, isCurrent: isCaptureCurrent, sourceIsCurrent: sourceIsCurrent,

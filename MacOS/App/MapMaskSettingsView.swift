@@ -30,6 +30,13 @@ struct MapMaskSettingsView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 filters
+                HStack(spacing: 10) {
+                    Toggle("低负载模式", isOn: Bindable(model).lowLoad)
+                        .toggleStyle(.checkbox)
+                    Text("降低地图刷新频率并回收全图索引。远距离传送后重新定位可能多等几秒。")
+                        .font(fluentFont(12)).foregroundStyle(theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 TextField("搜索点位类型", text: $query)
                     .modifier(FluentFieldStyle())
                 status

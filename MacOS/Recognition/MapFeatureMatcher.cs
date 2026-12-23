@@ -12,6 +12,8 @@ internal sealed class MapFeatureMatcher : IDisposable
 
     private readonly KeyPoint[] _points;
     private readonly Mat _descriptors;
+    /// <summary>只有直接从灰度 PNG 读取的描述子能无损还原为单字节。</summary>
+    private readonly bool _byteSource;
     private readonly SIFT _sift = SIFT.Create();
     private FlannBasedMatcher? _globalMatcher;
     private readonly Dictionary<(int X, int Y), List<int>> _blocks = new();
@@ -27,6 +29,7 @@ internal sealed class MapFeatureMatcher : IDisposable
                 _points = MemoryMarshal.Cast<byte, KeyPoint>(File.ReadAllBytes(prefix + "_SIFT.kp.bin")).ToArray();
                 using var encoded = Cv2.ImRead(prefix + "_SIFT.mat.png", ImreadModes.Grayscale);
                 encoded.ConvertTo(_descriptors, MatType.CV_32FC1);
+                _byteSource = true;
             }
             else if (imagePath is not null)
             {
@@ -89,10 +92,16 @@ internal sealed class MapFeatureMatcher : IDisposable
                 return null;
 
             using var descriptors = new Mat(indices.Count, _descriptors.Cols, _descriptors.Type());
-            var sourceRows = _descriptors.AsRows<float>();
-            var destinationRows = descriptors.AsRows<float>();
-            for (var i = 0; i < indices.Count; i++)
-                sourceRows[indices[i]].CopyTo(destinationRows[i]);
+            // 索引回收后只把当前区域恢复为浮点，匹配时仍使用原有 L2 距离。
+            if (_descriptors.Type() == MatType.CV_8UC1)
+            {
+                CopyRows<byte>(descriptors, indices);
+                descriptors.ConvertTo(descriptors, MatType.CV_32FC1);
+            }
+            else
+            {
+                CopyRows<float>(descriptors, indices);
+            }
             using var matcher = new BFMatcher(NormTypes.L2);
             return Estimate(matcher.KnnMatch(query, descriptors, 2), keypoints, indices, gray.Size(), minScale, maxScale, projection);
         }
@@ -100,8 +109,26 @@ internal sealed class MapFeatureMatcher : IDisposable
         return Estimate(GlobalMatcher.KnnMatch(query, 2), keypoints, null, gray.Size(), minScale, maxScale, projection);
     }
 
+    /// <summary>根据附近地图块的行号提取同类型描述子，保持关键点顺序。</summary>
+    private void CopyRows<T>(Mat destination, List<int> indices) where T : unmanaged
+    {
+        var sourceRows = _descriptors.AsRows<T>();
+        var destinationRows = destination.AsRows<T>();
+        for (var i = 0; i < indices.Count; i++)
+            sourceRows[indices[i]].CopyTo(destinationRows[i]);
+    }
+
     /// <summary>提前构建全图索引，让第一张实时画面只承担匹配耗时。</summary>
     public void PrepareGlobalSearch() => _ = GlobalMatcher;
+
+    /// <summary>局部跟踪稳定后只保留原始描述子和分块，跨区时仍能用同一数据重建全图索引。</summary>
+    public void ReleaseGlobalSearch()
+    {
+        _globalMatcher?.Dispose();
+        _globalMatcher = null;
+        if (_byteSource && _descriptors.Type() == MatType.CV_32FC1)
+            _descriptors.ConvertTo(_descriptors, MatType.CV_8UC1);
+    }
 
     /// <summary>路线按需构建索引，遮罩可显式预热同一个索引。</summary>
     private FlannBasedMatcher GlobalMatcher
@@ -114,6 +141,8 @@ internal sealed class MapFeatureMatcher : IDisposable
             var matcher = new FlannBasedMatcher();
             try
             {
+                if (_descriptors.Type() == MatType.CV_8UC1)
+                    _descriptors.ConvertTo(_descriptors, MatType.CV_32FC1);
                 matcher.Add([_descriptors]);
                 matcher.Train();
                 _globalMatcher = matcher;

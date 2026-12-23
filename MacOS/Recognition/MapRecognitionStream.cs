@@ -42,6 +42,14 @@ internal sealed class MapRecognitionStream : IDisposable
     private (MiniMapPose Pose, Mat Gray)? _miniMapReference;
     /// <summary>上次全图搜索完成的时刻，避免连续搜索拖住后续实时帧。</summary>
     private long? _lastMiniMapGlobalSearch;
+    /// <summary>仅实时小地图低负载模式回收全图索引，独立路线任务保持原行为。</summary>
+    private bool _economyMask;
+    /// <summary>低负载模式下连续局部定位的起始时间，短暂过场不触发重建。</summary>
+    private long? _localSince;
+    /// <summary>回收索引后允许一次短时漏识，下一帧仍失败才重建。</summary>
+    private bool _releasedGlobalIndex;
+    /// <summary>全图索引已回收且局部识别失败，等待下一帧复核。</summary>
+    private bool _pendingGlobalSearch;
 
     private MapRecognitionStream(string root, string uiDirectory, string scene, string method)
     {
@@ -68,6 +76,8 @@ internal sealed class MapRecognitionStream : IDisposable
         using var worker = new MapRecognitionStream(root, uiDirectory, scene, method);
         using var input = Console.OpenStandardInput();
         var header = new byte[4];
+        // 同一进程复用一块接收缓冲，避免每帧在大对象堆重新分配 JPEG 数组。
+        var buffer = Array.Empty<byte>();
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         while (input.ReadByte() is var command && command >= 0)
         {
@@ -82,9 +92,13 @@ internal sealed class MapRecognitionStream : IDisposable
             }
             if (length is <= 0 or > 16_000_000)
                 throw new ArgumentException("地图识别帧大小超出范围。");
-            var bytes = new byte[length];
+            if (length > buffer.Length)
+                buffer = new byte[Math.Min(16_000_000, Math.Max(length, buffer.Length * 2))];
+            var bytes = buffer.AsSpan(0, length);
             input.ReadExactly(bytes);
-            using var image = Cv2.ImDecode(bytes, ImreadModes.Color);
+            worker._economyMask = command is 18 or 19;
+            // 低负载模式仅在识别到大地图后才请求整帧。其他命令保留原来的图像格式。
+            using var image = command == 19 ? DecodeMaskStrips(bytes) : Cv2.ImDecode(bytes, ImreadModes.Color);
             if (image.Empty())
                 throw new ArgumentException("无法解码地图识别帧。");
             var result = command switch
@@ -100,7 +114,8 @@ internal sealed class MapRecognitionStream : IDisposable
                 8 => worker.ReadHeading(image),
                 9 => worker.FindQuickTeleport(image),
                 10 => worker.FindMapMask(image, showMiniMap: false),
-                11 => worker.FindMapMask(image, showMiniMap: true),
+                11 or 18 => worker.FindMapMask(image, showMiniMap: true),
+                19 => worker.FindMaskInWindow(image, showMiniMap: true, locatePoints: true, partial: true),
                 12 => worker.SkillCooldown.Inspect(image, identifyTeam: false),
                 13 => worker.SkillCooldown.Inspect(image, identifyTeam: true),
                 14 => worker.SkillCooldown.ReadNumber(image),
@@ -229,14 +244,13 @@ internal sealed class MapRecognitionStream : IDisposable
         var ui = FindUi(frame);
         if (ui.MapControl is null && ui.Close is null)
             return null;
-        return ProjectMap(frame);
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        return ProjectMap(gray);
     }
 
-    /// <summary>从已确认的大地图画面定位四边，供路线与遮罩共用。</summary>
-    private object? ProjectMap(Mat frame, MapFeatureMatcher.Projection projection = MapFeatureMatcher.Projection.Homography)
+    /// <summary>从已确认的大地图灰度图定位四边，遮罩沿用控件检测时的转换结果。</summary>
+    private object? ProjectMap(Mat gray, MapFeatureMatcher.Projection projection = MapFeatureMatcher.Projection.Homography)
     {
-        using var gray = new Mat();
-        Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
         var resize = _scene == "Teyvat" ? 0.25 : 0.65;
         using var query = new Mat();
         Cv2.Resize(gray, query, default, resize, resize, InterpolationFlags.Area);
@@ -299,24 +313,54 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         using var normalized = NormalizeMapMaskFrame(frame);
         using var windowGray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
+        return FindMaskInWindow(windowGray, showMiniMap, locatePoints, partial: false);
+    }
+
+    /// <summary>从左侧和顶部两张原比例图恢复控件区。只在原始宽度不超过 1920 时使用。</summary>
+    private static Mat DecodeMaskStrips(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 6)
+            throw new ArgumentException("缺少地图分区。");
+        var split = BinaryPrimitives.ReadInt32LittleEndian(data);
+        if (split <= 0 || split >= data.Length - 4)
+            throw new ArgumentException("地图分区长度错误。");
+        using var left = Cv2.ImDecode(data.Slice(4, split), ImreadModes.Color);
+        using var top = Cv2.ImDecode(data[(4 + split)..], ImreadModes.Color);
+        var w = top.Width;
+        var h = left.Height;
+        if (left.Empty() || top.Empty() || w is < 800 or > 1920 || h is < 450 or > 1440 ||
+            left.Width < w / 3 || left.Width > w || top.Height < h / 10 + w / 16 || top.Height > h)
+            throw new ArgumentException("地图分区尺寸错误。");
+
+        // 先拼灰度图，未传输的区域不参与任何模板匹配或大地图投影。
+        var gray = new Mat(h, w, MatType.CV_8UC1, Scalar.Black);
+        using var header = new Mat(gray, new Rect(0, 0, w, top.Height));
+        using var sidebar = new Mat(gray, new Rect(0, 0, left.Width, h));
+        Cv2.CvtColor(top, header, ColorConversionCodes.BGR2GRAY);
+        Cv2.CvtColor(left, sidebar, ColorConversionCodes.BGR2GRAY);
+        return gray;
+    }
+
+    /// <summary>完整和分区画面共用标题栏识别、圆框定位及游戏坐标转换。</summary>
+    private MapMaskUi FindMaskInWindow(Mat windowGray, bool showMiniMap, bool locatePoints, bool partial)
+    {
         var top = MiniMapOverlayBounds.GameContentTop(windowGray);
         if (top == 0)
-            return FindMapMaskInGame(normalized, windowGray, showMiniMap, locatePoints);
+            return FindMapMaskInGame(windowGray, showMiniMap, locatePoints, partial);
 
-        var area = new Rect(0, top, normalized.Width, normalized.Height - top);
-        using var game = new Mat(normalized, area);
+        var area = new Rect(0, top, windowGray.Width, windowGray.Height - top);
         using var gray = new Mat(windowGray, area);
-        var result = FindMapMaskInGame(game, gray, showMiniMap, locatePoints);
-        return result with { Content = new UiRegion(0, top / (double)normalized.Height, 1, area.Height / (double)normalized.Height) };
+        var result = FindMapMaskInGame(gray, showMiniMap, locatePoints, partial);
+        return result with { Content = new UiRegion(0, top / (double)windowGray.Height, 1, area.Height / (double)windowGray.Height) };
     }
 
     /// <summary>只在游戏画面内识别地图，标题栏位置由调用者投影回整帧。</summary>
-    private MapMaskUi FindMapMaskInGame(Mat frame, Mat gray, bool showMiniMap, bool locatePoints)
+    private MapMaskUi FindMapMaskInGame(Mat gray, bool showMiniMap, bool locatePoints, bool partial)
     {
         if (FindMapControl(gray) is not null || HasTouchMapControl(gray))
         {
             ResetMiniMapTracking(keepReference: showMiniMap);
-            return new MapMaskUi(ProjectMap(frame, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
+            return new MapMaskUi(partial ? null : ProjectMap(gray, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
         }
         if (!showMiniMap)
         {
@@ -394,6 +438,8 @@ internal sealed class MapRecognitionStream : IDisposable
     {
         _lastMiniMapPose = null;
         _lastMiniMapGlobalSearch = null;
+        _localSince = null;
+        _pendingGlobalSearch = false;
         if (!keepReference)
         {
             _miniMapReference?.Gray.Dispose();
@@ -413,6 +459,14 @@ internal sealed class MapRecognitionStream : IDisposable
         using var normalized = GetMiniMap(frame, rect);
         using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
         var frameSize = frame.Size();
+        // 仅当视口、位置和全部小地图像素都未变化时复用最近一次直接匹配。
+        // 每隔一段时间仍做精修，等待分层底图加载，不能用跟踪结果反复续期。
+        if (_economyMask && _miniMapReference is { } reference && reference.Pose == _lastMiniMapPose
+            && reference.Pose.Area == rect && reference.Pose.FrameSize == frameSize
+            && _localSince is not null && Stopwatch.GetElapsedTime(reference.Pose.VerifiedAt).TotalMilliseconds < 400
+            && Cv2.Norm(normalized, reference.Gray, NormTypes.L1) == 0)
+            return StoreMiniMapViewport(reference.Pose, reference.Gray);
+
         var returningToMiniMap = _lastMiniMapPose is null && _miniMapReference is not null;
         if (returningToMiniMap && TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } resumed)
             return StoreMiniMapViewport(resumed);
@@ -427,7 +481,16 @@ internal sealed class MapRecognitionStream : IDisposable
             && Stopwatch.GetElapsedTime(lastSearch).TotalMilliseconds < 450;
         if (local is not null
             && ReadMiniMapPose(local, normalized, terrainMask, rect, frameSize, refine: !justSearched) is { } located)
+        {
+            _pendingGlobalSearch = false;
+            _localSince ??= Stopwatch.GetTimestamp();
+            if (_economyMask && !_releasedGlobalIndex && Stopwatch.GetElapsedTime(_localSince.Value).TotalSeconds >= 12)
+            {
+                _miniFeatures?.ReleaseGlobalSearch();
+                _releasedGlobalIndex = true;
+            }
             return StoreMiniMapViewport(located, normalized);
+        }
 
         if (!returningToMiniMap && TrackMiniMapPose(normalized, terrainMask, rect, frameSize) is { } tracked)
             return StoreMiniMapViewport(tracked);
@@ -435,6 +498,14 @@ internal sealed class MapRecognitionStream : IDisposable
         if (justSearched || (_lastMiniMapPose is { } recent && Stopwatch.GetElapsedTime(recent.VerifiedAt).TotalMilliseconds < 200))
             return null;
 
+        _localSince = null;
+        if (_economyMask && _releasedGlobalIndex && !_pendingGlobalSearch)
+        {
+            _pendingGlobalSearch = true;
+            return null;
+        }
+        _pendingGlobalSearch = false;
+        _releasedGlobalIndex = false;
         using var global = MatchMiniMapGround(normalized, mask, null, allowRotation: true);
         // 先交付 SIFT 位置，让新帧有机会绘制，再按需加载精修用的分层底图。
         var found = global is null ? null : ReadMiniMapPose(global, normalized, terrainMask, rect, frameSize, refine: false);
@@ -535,7 +606,7 @@ internal sealed class MapRecognitionStream : IDisposable
     /// <summary>发布当前帧的变换，并留下下一帧局部定位的已验证位置。</summary>
     private MiniMaskViewport StoreMiniMapViewport(MiniMapPose pose, Mat? reference = null)
     {
-        if (reference is not null)
+        if (reference is not null && !ReferenceEquals(reference, _miniMapReference?.Gray))
         {
             var gray = reference.Clone();
             _miniMapReference?.Gray.Dispose();
@@ -928,8 +999,65 @@ internal sealed class MapRecognitionStream : IDisposable
         MapTemplateMatcher.CheckOverlayFloor(worker._root);
         worker.CheckMiniMapTerrainRefinement();
         worker.CheckMiniMapTerrainTracking(icon);
+        worker.CheckEconomyMask(patch, icon);
         GuideMapChecks.Run(city, mapAssetDirectory);
         Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪、开关门控及主播相对位置校验通过。");
+    }
+
+    /// <summary>离线检查分区传输、全图索引回收后的局部查询与跨区重建，不依赖计时等待。</summary>
+    private void CheckEconomyMask(Mat patch, Mat icon)
+    {
+        using var frame = new Mat(1080, 1920, MatType.CV_8UC1, Scalar.All(96));
+        using var mini = new Mat(frame, GetMiniMapRect(frame));
+        using var menu = new Mat(frame, new Rect(15, 21, icon.Width, icon.Height));
+        patch.CopyTo(mini);
+        icon.CopyTo(menu);
+        _economyMask = true;
+        ResetMiniMapTracking();
+        _lastPosition = null;
+        using var gray = Snapshot();
+        var before = FindMaskInWindow(gray, true, true, partial: true).Mini
+            ?? throw new InvalidOperationException("分区小地图首次定位失败。");
+        _localSince = Stopwatch.GetTimestamp() - Stopwatch.Frequency * 13;
+        _lastMiniMapGlobalSearch = null;
+        _lastMiniMapPose = null;
+        _miniMapReference?.Gray.Dispose();
+        _miniMapReference = null;
+        if (FindMaskInWindow(gray, true, true, partial: true).Mini == null || !_releasedGlobalIndex)
+            throw new InvalidOperationException("局部定位稳定后未释放全图索引。");
+
+        // 清除上一帧缓存但保留坐标，强制从压缩后的局部描述子匹配。
+        ResetMiniMapTracking();
+        var after = FindMaskInWindow(gray, true, true, partial: true).Mini;
+        if (after == null || double.Hypot(before.Center.X - after.Center.X, before.Center.Y - after.Center.Y) > 2)
+            throw new InvalidOperationException("全图索引回收后局部位置发生偏移。");
+        ResetMiniMapTracking();
+        _lastPosition = null;
+        if (FindMaskInWindow(gray, true, true, partial: true).Mini != null ||
+            FindMaskInWindow(gray, true, true, partial: true).Mini == null)
+            throw new InvalidOperationException("连续失去局部位置后未恢复全图搜索。");
+        var gear = GetUiTemplate("MapSettingsButton");
+        using var control = new Mat(frame, new Rect(40, 1003, gear.Width, gear.Height));
+        gear.CopyTo(control);
+        using var map = Snapshot();
+        if (FindMaskInWindow(map, true, true, partial: true) is not { Status: MapMaskStatus.BigMap, Map: null })
+            throw new InvalidOperationException("大地图不能从缺少地形的分区图直接计算坐标。");
+        _economyMask = false;
+        Console.WriteLine("低负载分区、索引回收、局部坐标和全图重建校验通过。");
+
+        // 与 Swift 相同的左侧全高、顶部全宽 JPEG 组合。
+        Mat Snapshot()
+        {
+            using var left = frame.ColRange(0, 656);
+            using var top = frame.RowRange(0, 244);
+            var a = left.ImEncode(".jpg");
+            var b = top.ImEncode(".jpg");
+            var data = new byte[4 + a.Length + b.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(data, a.Length);
+            a.CopyTo(data, 4);
+            b.CopyTo(data, 4 + a.Length);
+            return DecodeMaskStrips(data);
+        }
     }
 
     /// <summary>近邻特征丢失时，应从当前帧恢复位置并拒绝无纹理或已经失效的旧姿态。</summary>

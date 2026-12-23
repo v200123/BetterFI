@@ -55,20 +55,26 @@ final class MapMaskOverlay {
         let columns = Int(windowFrame.width / waypointSize) + 2
         // 小地图的资源点、方位和主播位置互相独立，大小地图都能单独显示导航。
         let route = isMiniMap && projectAvailable == false ? nil : model.navigation?.project(in: drawingArea, mini: isMiniMap, using: project)
-        let points = !model.enabled || (isMiniMap && !model.miniMapEnabled) ? [] : model.points
-        for point in points where !model.hidden.contains(point.id) {
-            let correction = model.waypointCorrections[point.id]
+        // 只有圆框、没有地形投影时不扫描全图点位。同一帧只读一次可观察模型的几个集合。
+        let points = model.enabled && (!isMiniMap || (model.miniMapEnabled && projectAvailable)) ? model.points : []
+        let hidden = model.hidden
+        let corrections = model.waypointCorrections
+        let icons = model.icons
+        for point in points where !hidden.contains(point.id) {
+            let correction = corrections[point.id]
+            guard let projected = project(correction?.x ?? point.x, correction?.y ?? point.y) else { continue }
+            // 绝大多数点位离小地图很远，先用外接方框排除，再按原有圆形边界精确裁剪。
+            if isMiniMap && (abs(projected.x - 0.5) > 0.5 || abs(projected.y - 0.5) > 0.5) { continue }
             let waypoint = point.labelId == MapMaskAPI.Point.waypointLabelID
             // 采集物可能密集分布，保留每个中心，小地图用更小的圆点露出相邻位置。
             let size: CGFloat = waypoint ? waypointSize : (isMiniMap ? 5 : 12)
-            guard let location = MapMaskProjection.location(project(correction?.x ?? point.x, correction?.y ?? point.y), in: drawingArea,
-                                                             circle: isMiniMap, size: size) else { continue }
+            guard let location = MapMaskProjection.location(projected, in: drawingArea, circle: isMiniMap, size: size) else { continue }
             // 小地图仍按格去重，大地图保留被遮挡的锚点供点选。
             if waypoint && isMiniMap {
                 let cell = Int(location.y / waypointSize) * columns + Int(location.x / waypointSize)
                 guard cells.insert(cell).inserted else { continue }
             }
-            let icon = waypoint || !isMiniMap ? model.icons[point.labelId] : nil
+            let icon = waypoint || !isMiniMap ? icons[point.labelId] : nil
             let color = palette[abs(point.labelId % palette.count)]
             markers.append(.init(id: point.id, location: location, size: size, icon: icon, tint: color))
         }

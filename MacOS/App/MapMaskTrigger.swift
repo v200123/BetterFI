@@ -41,6 +41,8 @@ final class MapMaskTrigger {
     }
 
     private struct Recognition {
+        /// 静止画面也需偶尔让辅助进程完成首次精修和回收全图索引。
+        let computedAt = ContinuousClock.now
         let image: CGImage
         let command: MapRecognitionWorker.Command
         let result: Result
@@ -70,9 +72,7 @@ final class MapMaskTrigger {
         model.navigation != nil || (model.enabled && model.miniMapEnabled && !model.points.isEmpty)
     }
     /// 无资源订阅时也允许导航单独运行。
-    private var hasContent: Bool {
-        model.navigation != nil || (model.enabled && (!model.points.isEmpty || model.needsMiniMapHUD))
-    }
+    private var hasContent: Bool { overlay.allowsDisplay && model.hasMapContent }
     /// 关闭显示时不再读取其他应用的窗口。
     private var tracksGuide: Bool { overlay.allowsDisplay && model.enabled && model.guideEnabled && model.guideSource.isConfigured }
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MapMask")
@@ -85,6 +85,10 @@ final class MapMaskTrigger {
     private var lastMiniMapFixAt: ContinuousClock.Instant?
     private var reportedTerrainTracking = false
     private var preparedMiniMap = false
+    /// 捕获流会与其他功能共享，单独记录本轮是否已经启动地图进程。
+    private var workerActive = false
+    /// 连续无法定位时放慢复查，短时漏帧仍按跟踪频率重试。
+    private var consecutiveMisses = 0
     private var streamGeneration: UInt64?
     private var latestFrame: Frame?
     private var generation: UInt64 = 0
@@ -97,6 +101,7 @@ final class MapMaskTrigger {
     func submit(_ image: CGImage, surfaceContent: CGRect?, at displayedAt: ContinuousClock.Instant, repeated: Bool,
                 streamGeneration: UInt64?, app: NSRunningApplication, windowID: CGWindowID, windowSize: CGSize,
                 isCurrent: @escaping @MainActor () -> Bool) {
+        guard hasContent else { return }
         if self.streamGeneration != streamGeneration {
             reset(captureChanged: true)
             self.streamGeneration = streamGeneration
@@ -117,7 +122,9 @@ final class MapMaskTrigger {
             // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
             let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
             let retrying = lastRecognition?.result.status == .terrainNotFound
-            nextSampleAt = now + .milliseconds(tracking || retrying ? 75 : 180)
+            let interval = MapMaskCadence.interval(lowLoad: model.lowLoad, tracking: tracking || retrying,
+                navigating: model.navigation != nil || tracksGuide, misses: consecutiveMisses)
+            nextSampleAt = now + interval
         }
         pending = frame
         startIfNeeded()
@@ -137,6 +144,7 @@ final class MapMaskTrigger {
         lastRecognition = nil
         lastMiniMapStatus = nil
         lastMiniMapFixAt = nil
+        consecutiveMisses = 0
         reportedTerrainTracking = false
         nextSampleAt = .now
     }
@@ -146,6 +154,13 @@ final class MapMaskTrigger {
         task?.cancel()
         await task?.value
         await worker.close()
+        preparedMiniMap = false
+        workerActive = false
+    }
+
+    /// 仅由取帧循环在不再递交画面时调用，避免关闭正在复用的进程。
+    func releaseIfNeeded() async {
+        if workerActive || task != nil { await close() }
     }
 
     private func startIfNeeded() {
@@ -154,6 +169,15 @@ final class MapMaskTrigger {
             while !Task.isCancelled, let frame = pending {
                 pending = nil
                 do {
+                    guard hasContent, frame.generation == generation, frame.isCurrent() else { continue }
+                    // 切回仅方位或仅大地图时释放提瓦特小地图索引。
+                    if preparedMiniMap && !needsPointLocation {
+                        await worker.close()
+                        preparedMiniMap = false
+                        lastRecognition = nil
+                        try Task.checkCancellation()
+                    }
+                    workerActive = true
                     if needsPointLocation, !preparedMiniMap {
                         // 预热时 submit 持续替换待处理帧。等索引就绪后，从最新画面开始识别。
                         try await worker.prepareMiniMapMask()
@@ -195,11 +219,12 @@ final class MapMaskTrigger {
             if model.miniMapEnabled { reportMiniMap(.noData, image: frame.image) }
             return
         }
-        let command: MapRecognitionWorker.Command = needsPointLocation ? .mapMaskWithMiniMap
+        let command: MapRecognitionWorker.Command = needsPointLocation ? (model.lowLoad ? .mapMaskEconomy : .mapMaskWithMiniMap)
             : (model.needsMiniMapHUD ? .mapMaskWithHUD : .mapMask)
         let recognition: Recognition
         if let cached = lastRecognition, cached.image === frame.image, cached.command == command,
-           cached.surfaceContent == frame.surfaceContent, cached.result.canReuseOnUnchangedImage {
+           cached.surfaceContent == frame.surfaceContent, cached.result.canReuseOnUnchangedImage,
+           command != .mapMaskEconomy || cached.result.mini == nil || ContinuousClock.now - cached.computedAt < .seconds(2) {
             recognition = cached
         } else {
             recognition = try await recognize(frame, command: command)
@@ -240,6 +265,9 @@ final class MapMaskTrigger {
             confirmedAt = nil
         }
         let age = now - (confirmedAt ?? frame.displayedAt)
+        let missed = recognition.result.status == .terrainNotFound || recognition.result.status == .mainHUDNotFound
+            || (hudArea != nil && age >= .milliseconds(200))
+        consecutiveMisses = missed ? min(3, consecutiveMisses + 1) : 0
         if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
             if age < .milliseconds(800) { lastMiniMapFixAt = nil }
             if model.miniMapEnabled { reportMiniMap(.otherInterface, image: frame.image) }
@@ -261,11 +289,13 @@ final class MapMaskTrigger {
                 recordStatus("小地图识别耗时过长，已跳过这一帧。")
                 overlay.missedRecognition()
                 // 子进程已记住这个位置，下一张新帧可用局部匹配复核。
-                nextSampleAt = .now
+                if !model.lowLoad || consecutiveMisses < 3 { nextSampleAt = .now }
                 return
             }
             lastMiniMapFixAt = now
-            nextSampleAt = min(nextSampleAt, now + .milliseconds(75))
+            let interval = MapMaskCadence.interval(lowLoad: model.lowLoad, tracking: true,
+                navigating: model.navigation != nil || tracksGuide, misses: consecutiveMisses)
+            nextSampleAt = min(nextSampleAt, now + interval)
             if recognition.result.status == .tracked, !reportedTerrainTracking {
                 reportedTerrainTracking = true
                 logger.notice("小地图特征短暂漏识，已由当前帧地形复核恢复。")
@@ -315,13 +345,24 @@ final class MapMaskTrigger {
         model.lastRecognitionStatus = message
     }
 
+    /// 打开大地图时用同一帧原图补齐地形。持续浏览大地图时直接请求原图，避免重复识别。
+    private func recognizeImage(_ image: CGImage, command: MapRecognitionWorker.Command) async throws -> Result {
+        if command == .mapMaskEconomy, lastRecognition?.result.status != .bigMap,
+           MapRecognitionWorker.supportsMaskStrips(image) {
+            let preview = try await worker.recognize(Result.self, command: .mapMaskStrips, image: image)
+            if preview.status != .bigMap { return preview }
+            try Task.checkCancellation()
+        }
+        return try await worker.recognize(Result.self, command: command, image: image)
+    }
+
     private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
         let fullArea = MapMaskProjection.fullArea
         let content = MapCaptureContent.cropWindowSurface(frame.image, reportedContent: frame.surfaceContent,
                                                          windowSize: frame.windowSize)
         var cropped: Recognition?
         if content.image !== frame.image {
-            let result = try await worker.recognize(Result.self, command: command, image: content.image)
+            let result = try await recognizeImage(content.image, command: command)
             let recognition = Recognition(image: frame.image, command: command, result: result,
                                           surfaceContent: frame.surfaceContent,
                                           recognizedArea: content.rectangle, capturedContent: content.rectangle)
@@ -331,7 +372,7 @@ final class MapMaskTrigger {
             cropped = recognition
         }
         // 整帧可以补回被元数据裁掉的 HUD。把识别结果及留边一起换算到实际窗口。
-        let full = try await worker.recognize(Result.self, command: command, image: frame.image)
+        let full = try await recognizeImage(frame.image, command: command)
         if full.status == .mainHUDNotFound, let cropped { return cropped }
         return Recognition(image: frame.image, command: command, result: full,
                            surfaceContent: frame.surfaceContent,
