@@ -37,6 +37,15 @@ struct MapTrackingView: View {
             }
             .disabled(!model.canStartMapTask)
 
+            HStack {
+                Button("手动导航", systemImage: "location.north.line") {
+                    do { try model.startNavigation(maps.route) }
+                    catch { model.showMapError(error) }
+                }
+                .disabled(!model.canStartMapTask || maps.route.points.isEmpty)
+                Text("在大小地图显示路线，自己控制角色。").font(.callout).foregroundStyle(.secondary)
+            }
+            MapNavigationControls(model: model)
             MapRoutePlot(workspace: maps)
                 .disabled(model.hasExclusiveTask)
 

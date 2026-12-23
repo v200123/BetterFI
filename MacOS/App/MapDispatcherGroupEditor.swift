@@ -22,6 +22,10 @@ struct MapDispatcherGroupEditor: View {
                                 .lineLimit(1)
                         }
                         Spacer()
+                        if entry.kind == .route {
+                            Button("导航", systemImage: "location.north.line") { model.navigateFile(entry.file) }
+                                .help("在大小地图上显示此路线，不执行任务")
+                        }
                         Stepper("\(entry.repeats) 次", value: $entry.repeats, in: 1...99)
                         Button {
                             selected = entry.id

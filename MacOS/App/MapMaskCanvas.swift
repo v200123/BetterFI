@@ -17,6 +17,8 @@ final class MapMaskCanvas: NSView {
     }
 
     var markers: [Marker] = [] { didSet { needsDisplay = true } }
+    /// 只读导航不创建鼠标热区。
+    var route: RouteDrawing? { didSet { needsDisplay = true } }
     var isMiniMap = false
     /// 锁定朝北的小地图边缘方位。
     var compassArea: CGRect? { didSet { if compassArea != oldValue { needsDisplay = true } } }
@@ -36,6 +38,7 @@ final class MapMaskCanvas: NSView {
         if let mapArea {
             let clip = isMiniMap ? NSBezierPath(ovalIn: mapArea) : NSBezierPath(rect: mapArea)
             clip.addClip()
+            route?.drawLines(in: mapArea, mini: isMiniMap)
         }
         for marker in markers {
             let side = marker.size
@@ -55,10 +58,12 @@ final class MapMaskCanvas: NSView {
             background.lineWidth = 1
             background.stroke()
         }
+        if let mapArea { route?.drawGoals(in: mapArea, mini: isMiniMap) }
         NSGraphicsContext.restoreGraphicsState()
 
         // 方位字贴在圆周外侧，不能沿用资源图标的圆形裁剪。
         guard isMiniMap, let mapArea, !mapArea.isEmpty else { return }
+        route?.drawCaption(in: mapArea, compass: compassArea != nil, bounds: bounds)
         if let compassArea { drawCompass(in: compassArea) }
         if let guideOffset { drawGuide(guideOffset, in: mapArea, diameter: min(mapArea.width, mapArea.height)) }
     }

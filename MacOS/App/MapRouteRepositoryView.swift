@@ -54,13 +54,13 @@ struct MapRouteRepositoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("脚本仓库 · 手柄路线").font(.title2.bold())
+                Text("脚本仓库 · 地图路线").font(.title2.bold())
                 Spacer()
                 if loading || checking != nil { ProgressView().controlSize(.small) }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text(mapping).foregroundStyle(.secondary)
-            Text("仅导入 BetterGI 地图路线。传送需手动完成，战斗只识别视野内血条，未填策略时默认普攻。")
+            Text("单选「手动导航」可直接看路线，无需开启手柄。自动跑图请先检查手柄映射，传送需手动完成。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             if !reviewing {
                 HStack {
@@ -69,7 +69,7 @@ struct MapRouteRepositoryView: View {
                         ForEach(Set(items.map(\.category)).sorted(), id: \.self) { Text($0).tag($0) }
                     }.frame(width: 165)
                     TextField("搜索路线、地区或作者", text: $search).textFieldStyle(.roundedBorder)
-                    Button("刷新") { reload += 1 }.disabled(loading)
+                    Button("刷新") { reload += 1 }.disabled(loading || checking != nil)
                 }
             }
             let visible = filtered
@@ -78,7 +78,7 @@ struct MapRouteRepositoryView: View {
                     if !reviewing {
                         Toggle("选择", isOn: Binding(get: { selected.contains(item.id) }, set: {
                             if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
-                        })).toggleStyle(.checkbox).labelsHidden()
+                        })).toggleStyle(.checkbox).labelsHidden().disabled(checking != nil)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -105,10 +105,12 @@ struct MapRouteRepositoryView: View {
                         .disabled(checking != nil || checked.isEmpty || !model.canStartMapTask)
                 } else {
                     Text("共 \(visible.count) 条 · 已选 \(selected.count) 条").foregroundStyle(.secondary)
-                    Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty)
+                    Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || checking != nil)
                     Spacer()
+                    Button("手动导航", systemImage: "location.north.line") { navigate() }
+                        .disabled(loading || checking != nil || selected.count != 1 || !model.canStartMapTask)
                     Button("检查手柄映射") { checkSelection() }
-                        .buttonStyle(.borderedProminent).disabled(loading || selected.isEmpty)
+                        .buttonStyle(.borderedProminent).disabled(loading || checking != nil || selected.isEmpty)
                 }
             }
         }
@@ -124,6 +126,21 @@ struct MapRouteRepositoryView: View {
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
         .onDisappear { checking?.cancel() }
+    }
+
+    /// 只读取单条 JSON，不检查动作键位，不写入配置组，也不执行策略。
+    private func navigate() {
+        guard selected.count == 1, let item = items.first(where: { selected.contains($0.id) }) else { return }
+        message = "正在读取导航路线…"
+        checking = Task {
+            defer { checking = nil }
+            do {
+                let route = try await MapRouteRepository.read(item)
+                try Task.checkCancellation()
+                try model.startNavigation(route)
+                dismiss()
+            } catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
     }
 
     /// 从仓库顺序逐条检查；失败不影响同组选中的其他路线。

@@ -65,10 +65,16 @@ final class MapMaskTrigger {
     private let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
     /// 主播采样独立于点位数据与玩家地图索引。
     private let guide = GuideMapTracker()
-    /// 仅在显示小地图资源点时准备提瓦特索引。
-    private var needsPointLocation: Bool { model.miniMapEnabled && !model.points.isEmpty }
+    /// 导航和资源点共用提瓦特索引与定位结果，不重复截取游戏画面。
+    private var needsPointLocation: Bool {
+        model.navigation != nil || (model.enabled && model.miniMapEnabled && !model.points.isEmpty)
+    }
+    /// 无资源订阅时也允许导航单独运行。
+    private var hasContent: Bool {
+        model.navigation != nil || (model.enabled && (!model.points.isEmpty || model.needsMiniMapHUD))
+    }
     /// 关闭显示时不再读取其他应用的窗口。
-    private var tracksGuide: Bool { overlay.allowsDisplay && model.guideEnabled && model.guideSource.isConfigured }
+    private var tracksGuide: Bool { overlay.allowsDisplay && model.enabled && model.guideEnabled && model.guideSource.isConfigured }
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MapMask")
     private var nextSampleAt = ContinuousClock.now
     private var pending: Frame?
@@ -183,7 +189,7 @@ final class MapMaskTrigger {
     private func process(_ frame: Frame) async throws {
         guard frame.generation == generation, frame.isCurrent() else { return }
         guard ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
-        guard !model.points.isEmpty || model.needsMiniMapHUD else {
+        guard hasContent else {
             guide.reset()
             overlay.hide()
             if model.miniMapEnabled { reportMiniMap(.noData, image: frame.image) }
@@ -215,7 +221,7 @@ final class MapMaskTrigger {
         } else {
             guide.reset()
         }
-        guard !model.points.isEmpty || model.needsMiniMapHUD,
+        guard hasContent,
               let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier, requireOnscreen: true),
               window.size == frame.windowSize else {
             overlay.hide()
@@ -248,7 +254,7 @@ final class MapMaskTrigger {
             } else {
                 recordStatus(count > 0 ? "大地图已显示所选点位。" : "大地图已定位，视野内没有可显示的已选点位。")
             }
-        } else if let hudArea, model.needsMiniMapHUD || (model.miniMapEnabled && recognition.result.mini != nil) {
+        } else if let hudArea, (model.enabled && model.needsMiniMapHUD) || (needsPointLocation && recognition.result.mini != nil) {
             // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
             guard age < .milliseconds(200) else {
                 reportMiniMap(.expired, image: frame.image, age: age)
@@ -266,14 +272,19 @@ final class MapMaskTrigger {
             }
             let area = MapMaskProjection.windowArea(of: hudArea, capturedContent: recognition.capturedContent)
             let mini = recognition.result.mini
+            // 只有未过期的小地图可确认到达。浏览大地图和失焦不改变进度。
+            if let mini, overlay.allowsDisplay, mini.project(x: mini.center.x, y: mini.center.y) != nil {
+                model.navigation?.update(x: mini.center.x, y: mini.center.y, at: now)
+            }
             let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window,
                                        stableFrame: confirmedAt != nil,
-                                       compass: model.compassEnabled, guideOffset: guideOffset,
+                                       projectAvailable: mini != nil, compass: model.enabled && model.compassEnabled, guideOffset: guideOffset,
                                        isCurrent: frame.isCurrent) { x, y in mini?.project(x: x, y: y) }
             if mini != nil {
                 reportMiniMap(count == 0 ? .noPoints : .visible, image: frame.image, markers: count)
-                recordStatus(count > 0 ? "小地图已显示所选点位。" : "小地图已定位，视野内没有可显示的已选点位。")
+                if model.navigation != nil { recordStatus("小地图已定位，正在显示导航。") }
+                else { recordStatus(count > 0 ? "小地图已显示所选点位。" : "小地图已定位，视野内没有可显示的已选点位。") }
             } else if recognition.result.status == .miniMapHUD {
                 recordStatus(model.compassEnabled ? "已识别小地图并显示方位。" : "已识别小地图圆框。")
             }

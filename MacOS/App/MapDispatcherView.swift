@@ -25,6 +25,7 @@ struct MapDispatcherView: View {
                 }
             }
             .disabled(!model.canStartMapTask)
+            MapNavigationControls(model: model)
             if let message = maps.executionMessage {
                 Text(message).font(.callout).lineLimit(3).textSelection(.enabled)
             }

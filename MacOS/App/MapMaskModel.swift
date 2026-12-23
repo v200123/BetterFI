@@ -9,6 +9,11 @@ final class MapMaskModel {
     private let api = MapMaskAPI()
     private let defaults = UserDefaults.standard
 
+    /// 本次会话的手动导航与资源点开关相互独立，退出后不恢复路线。
+    var navigation: MapRouteNavigation?
+    /// 即使没有订阅资源点，路线也需要实时投影。
+    var hasOverlay: Bool { enabled || navigation != nil }
+
     var enabled = UserDefaults.standard.bool(forKey: "MapMask.Enabled") {
         didSet { defaults.set(enabled, forKey: Self.prefix + "Enabled") }
     }

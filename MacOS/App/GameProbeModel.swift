@@ -292,7 +292,8 @@ final class GameProbeModel {
     }
 
     private var mapMaskActive: Bool {
-        mapMaskRunRequested && mapMask.enabled && captureConnection?.window.isGame != false
+        ((mapMaskRunRequested && mapMask.enabled) || (mapMask.navigation != nil && maskWindow[.enabled]))
+            && captureConnection?.window.isGame != false
     }
 
     private var skillCooldownActive: Bool {
@@ -402,6 +403,7 @@ final class GameProbeModel {
         storyRunRequested = false
         quickTeleportRunRequested = false
         mapMaskRunRequested = false
+        mapMask.navigation = nil
         skillCooldownRunRequested = false
         autoEatRunRequested = false
         skillCooldownTrigger?.reset(discardCooldowns: true)
@@ -534,7 +536,10 @@ final class GameProbeModel {
     func setMaskWindow(_ option: MaskWindowSettings.Option, enabled: Bool) {
         guard maskWindow[option] != enabled else { return }
         maskWindow.set(option, enabled: enabled)
-        if option == .enabled { applyMaskVisibility() }
+        if option == .enabled {
+            applyMaskVisibility()
+            if mapMask.navigation != nil { resumeRealtimeIfReady() }
+        }
         if !maskWindow[.enabled] || !maskWindow[.log] {
             statusLog = GameStatusLog()
         } else if statusLog.lines.isEmpty, let taskStatus, captureStarted, captureConnection?.window.isGame == true {
@@ -548,6 +553,38 @@ final class GameProbeModel {
         mapMaskOverlay.allowsDisplay = maskWindow[.enabled]
         skillCooldownOverlay.allowsDisplay = maskWindow[.enabled]
         storySynopsis.allowsDisplay = maskWindow[.enabled]
+    }
+
+    /// 启动只读导航。仅借用实时取帧与地图遮罩，不更改持久化开关或启动自动操作。
+    func startNavigation(_ route: MapRoute) throws {
+        guard canStartMapTask else { throw MapRouteError("请先结束当前独立任务或录制。") }
+        guard maskWindow[.enabled] else { throw MapRouteError("请在「设置 → 软件设置」开启「启用遮罩窗口」。") }
+        guard captureConnection?.window.isGame != false else { throw MapRouteError("请先停止其他应用的截图器，再选择原神窗口。") }
+        try requireScreenAccess()
+        let catalog = try? MapTeleportCatalog.load()
+        let navigation = try MapRouteNavigation(route: route) { point in
+            MapRouteTeleporter.landingPoint(for: point, anchor: catalog?.nearest(to: point, on: .teyvat)?.1)
+        }
+        mapMaskOverlay.hide()
+        mapMask.lastRecognitionStatus = nil
+        maps.executionMessage = nil
+        mapMask.navigation = navigation
+        resumeRealtimeIfReady()
+    }
+
+    /// 已导入配置组中的路线沿用调度器的相对路径校验。
+    func navigateFile(_ file: String) {
+        do {
+            let url = try MapRouteLibrary.resolve(file, under: MapRouteLibrary.routes)
+            try startNavigation(MapRouteLibrary.read(url))
+        } catch { showMapError(error) }
+    }
+
+    /// 清除路线后立刻撤下旧画面，保留用户已打开的实时功能。
+    func stopNavigation() {
+        mapMask.navigation = nil
+        mapMaskOverlay.hide()
+        if !hasRealtimeTriggers { realtimeTask?.cancel() }
     }
 
     func setMapMaskEnabled(_ enabled: Bool) {
@@ -995,6 +1032,7 @@ final class GameProbeModel {
                     storyRunRequested = false
                     quickTeleportRunRequested = false
                     mapMaskRunRequested = false
+                    mapMask.navigation = nil
                     skillCooldownRunRequested = false
                     autoEatRunRequested = false
                     rewardCaptureRequested = false

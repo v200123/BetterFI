@@ -39,10 +39,10 @@ final class MapMaskOverlay {
 
     @discardableResult
     func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
-                stableFrame: Bool = false, compass: Bool = false, guideOffset: CGPoint? = nil,
+                stableFrame: Bool = false, projectAvailable: Bool = true, compass: Bool = false, guideOffset: CGPoint? = nil,
                 isCurrent: @escaping @MainActor () -> Bool,
                 project: (Double, Double) -> CGPoint?) -> Int {
-        guard allowsDisplay, model.enabled, PlayCoverGame.isForeground(app),
+        guard allowsDisplay, model.hasOverlay, PlayCoverGame.isForeground(app),
               let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return 0 }
         let windowFrame = CGRect(x: windowBounds.minX, y: screenTop - windowBounds.maxY,
                                  width: windowBounds.width, height: windowBounds.height)
@@ -53,8 +53,9 @@ final class MapMaskOverlay {
         var cells = Set<Int>()
         var markers: [MapMaskCanvas.Marker] = []
         let columns = Int(windowFrame.width / waypointSize) + 2
-        // 小地图的资源点、方位和主播位置互相独立，大地图只显示资源点。
-        let points = isMiniMap && !model.miniMapEnabled ? [] : model.points
+        // 小地图的资源点、方位和主播位置互相独立，大小地图都能单独显示导航。
+        let route = isMiniMap && projectAvailable == false ? nil : model.navigation?.project(in: drawingArea, mini: isMiniMap, using: project)
+        let points = !model.enabled || (isMiniMap && !model.miniMapEnabled) ? [] : model.points
         for point in points where !model.hidden.contains(point.id) {
             let correction = model.waypointCorrections[point.id]
             let waypoint = point.labelId == MapMaskAPI.Point.waypointLabelID
@@ -73,7 +74,7 @@ final class MapMaskOverlay {
         }
         let showCompass = isMiniMap && compass
         let guide = isMiniMap ? guideOffset : nil
-        guard !markers.isEmpty || showCompass || guide != nil else { hide(); return 0 }
+        guard route != nil || !markers.isEmpty || showCompass || guide != nil else { hide(); return 0 }
 
         if let detailPointID {
             let next = markers.first { $0.id == detailPointID }?.location
@@ -90,6 +91,7 @@ final class MapMaskOverlay {
         isCurrentCapture = isCurrent
         canvas.isMiniMap = isMiniMap
         canvas.mapArea = drawingArea
+        canvas.route = route
         if showCompass {
             canvas.compassArea = compassAnchor.update(drawingArea, in: windowFrame.size)
         } else {
@@ -118,6 +120,7 @@ final class MapMaskOverlay {
         panel?.orderOut(nil)
         panel?.ignoresMouseEvents = true
         canvas.markers = []
+        canvas.route = nil
         resetCompass()
         canvas.guideOffset = nil
         guideRevision = nil
@@ -134,7 +137,7 @@ final class MapMaskOverlay {
 
     /// 小地图短暂失去匹配时沿用上一帧的资源点和方位，主播位置必须由新帧确认。
     func missedRecognition() {
-        guard canvas.isMiniMap, compassAnchor.isTracking || !canvas.markers.isEmpty else { hide(); return }
+        guard canvas.isMiniMap, canvas.route != nil || compassAnchor.isTracking || !canvas.markers.isEmpty else { hide(); return }
         canvas.guideOffset = nil
         guideRevision = nil
     }
@@ -178,14 +181,14 @@ final class MapMaskOverlay {
             canvas.guideOffset = nil
             self.guideRevision = nil
         }
-        return !canvas.markers.isEmpty || compassAnchor.isTracking || canvas.guideOffset != nil
+        return canvas.route != nil || !canvas.markers.isEmpty || compassAnchor.isTracking || canvas.guideOffset != nil
     }
 
     private func startMonitor(app: NSRunningApplication, windowID: CGWindowID) {
         guard monitor == nil else { return }
         monitor = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, model.enabled, refreshMiniMapVisibility(),
+                guard let self, model.hasOverlay, refreshMiniMapVisibility(),
                       let visibleUntil, ContinuousClock.now < visibleUntil,
                       isCurrentCapture?() == true,
                       PlayCoverGame.isForeground(app),
