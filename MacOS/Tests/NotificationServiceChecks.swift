@@ -1,6 +1,6 @@
 import Foundation
 
-/// 仅与 NotificationChecks.mjs 启动的回环接收端通信，偏好和凭据均在内存中。
+/// 仅与 NotificationChecks.mjs 启动的回环接收端通信，使用隔离偏好、临时目录和虚构凭据。
 @main @MainActor
 enum NotificationServiceChecks {
     /// 隔离系统用户配置。
@@ -13,7 +13,7 @@ enum NotificationServiceChecks {
         override func set(_ value: Any?, forKey defaultName: String) { snapshot = value as? Data }
     }
 
-    /// 内存中模拟钥匙串拒绝访问和重新解锁。
+    /// 内存中模拟文件拒绝访问和恢复读取。
     private actor Vault: NotificationStorage {
         /// 各通道保存的数据。
         var entries: [String: NotificationFields] = [:]
@@ -41,8 +41,45 @@ enum NotificationServiceChecks {
         precondition(!service.isSending("Webhook") && !service.failed.contains("Webhook"))
     }
 
+    /// 使用真实文件验证通道隔离、权限、失败保护与清除操作。
+    private static func checkLocalFiles() async throws {
+        let files = FileManager.default
+        let support = files.temporaryDirectory
+        let identifier = "test.betterfi." + UUID().uuidString
+        let directory = support.appending(path: identifier + ".notifications")
+        defer { try? files.removeItem(at: directory) }
+        let store = NotificationStore(identifier: identifier, support: support)
+        let channel = "ServerChan"
+        let fixture = ["ServerChanSendKey": "test-only"]
+        let second = ["WebhookEndpoint": "http://127.0.0.1/example"]
+        try await store.write(fixture, id: channel)
+        try await store.write(second, id: "Webhook")
+        let reopened = NotificationStore(identifier: identifier, support: support)
+        let stored = try await reopened.read(channel)
+        precondition(stored == fixture)
+        let file = directory.appending(path: channel + ".json")
+        let parentMode = try files.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+        let mode = try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        precondition(parentMode == 0o700 && mode == 0o600)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        let exposed = try? await reopened.read(channel)
+        precondition(exposed == nil)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let invalid = try? await store.read("../ServerChan")
+        precondition(invalid == nil)
+        try Data("invalid".utf8).write(to: file)
+        let damaged = try? await reopened.read(channel)
+        precondition(damaged == nil)
+        try await store.write(nil, id: channel)
+        try await store.write(nil, id: channel)
+        let remaining = try await reopened.read("Webhook")
+        precondition(!files.fileExists(atPath: file.path) && remaining == second)
+        print("本机通知文件权限、通道隔离、异常读取和清除检查通过")
+    }
+
     /// 模拟保存、读取、试发、事件去重和停止。
     static func main() async throws {
+        try await checkLocalFiles()
         let base = CommandLine.arguments[1]
         precondition(URL(string: base)?.host == "127.0.0.1")
         let vault = Vault()
@@ -69,7 +106,7 @@ enum NotificationServiceChecks {
         let snapshot = String(decoding: defaults.snapshot!, as: UTF8.self)
         precondition(!snapshot.contains("private") && !snapshot.contains("recipient"))
 
-        // 冷启动遇到拒绝时不覆写原数据，重新解锁即可使用。
+        // 冷启动遇到拒绝时不覆写原数据，恢复权限即可使用。
         await vault.lock(true)
         let service = NotificationService(defaults: defaults, store: vault)
         precondition(service.settings == first.settings && service.saved.isEmpty)

@@ -62,7 +62,7 @@ struct NotificationSettingsPage: View {
                 Spacer()
                 Text("已启用 \(service.settings.enabled.count) 个通道").foregroundStyle(theme.secondary)
             }.padding(.top, 6)
-            Text("展开通道填写参数，保存到登录钥匙串后再开启。测试将使用当前填写的参数发送一条真实消息，只发给该通道。")
+            Text("展开通道填写参数，保存到本机后再开启。凭据文件未加密，同一账户下有读取权限的程序可以访问。测试将使用当前填写的参数发送一条真实消息，只发给该通道。")
                 .font(fluentFont(12)).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(NotificationChannel.all) { channel in
                 NotificationChannelEditor(service: service, channel: channel, theme: theme)
@@ -114,7 +114,7 @@ private struct NotificationChannelEditor: View {
     let channel: NotificationChannel
     /// 主窗口配色。
     let theme: FluentTheme
-    /// 只在打开编辑器时请求读取钥匙串。
+    /// 只在打开编辑器时请求读取本机文件。
     @State private var expanded = false
     /// 删除前要求明确确认。
     @State private var deleting = false
@@ -126,7 +126,7 @@ private struct NotificationChannelEditor: View {
     private var id: String { channel.id }
     /// 草稿优先于已保存值。
     private var values: NotificationFields { service.drafts[id] ?? service.saved[id] ?? channel.defaults }
-    /// 未解锁时禁止编辑，避免误覆盖。
+    /// 未加载时禁止编辑，避免误覆盖。
     private var locked: Bool { service.settings.saved.contains(id) && service.saved[id] == nil }
     /// 测试和保存期间禁用重复提交。
     private var running: Bool { service.manual[id] != nil || service.busy.contains(id) }
@@ -162,7 +162,7 @@ private struct NotificationChannelEditor: View {
                 if locked {
                     if !running {
                         HStack {
-                            Button("重新读取钥匙串") { Task { await service.load(channel) } }
+                            Button("重新读取本机文件") { Task { await service.load(channel) } }
                             Button("清除配置") { deleting = true }
                         }
                     }

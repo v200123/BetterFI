@@ -76,17 +76,21 @@ enum ExternalAccessServiceChecks {
             defaults.removeObject(forKey: ExternalAccessToken.localStorageKey)
             try? FileManager.default.removeItem(at: store.file.directory)
         }
-        try check(!ExternalAccessService(defaults: defaults).usesLocalToken, "旧安装的令牌存储方式被更改")
+        // 首次使用创建本机文件，后续读取不再依赖存储选项。
+        let initial = try store.value(defaults: defaults)
+        let repeated = try store.value(defaults: defaults)
+        try check(initial.count == 43 && initial == repeated, "首次生成的本机令牌未能复用")
+        try store.file.remove()
+        let missing = try? store.value(defaults: defaults)
+        try check(missing == nil, "本机令牌丢失后静默换新")
+        // 旧版已保存的本机令牌必须原样沿用。
         try store.file.write(Data(repeating: 0, count: 32))
-        defaults.set(true, forKey: ExternalAccessToken.localStorageKey)
-        let restored = ExternalAccessService(defaults: defaults)
-        try check(restored.usesLocalToken, "重启后没有恢复用户选择的本机文件模式")
-        let original = try store.value(local: restored.usesLocalToken)
+        let original = try store.value(defaults: defaults)
         try check(original == String(repeating: "A", count: 43), "迁移后客户端令牌发生变化")
-        let rotated = try store.value(local: true, rotate: true)
-        let after = try ExternalAccessToken(identifier: identifier, support: root).value(local: true)
+        let rotated = try store.value(rotate: true, defaults: defaults)
+        let after = try ExternalAccessToken(identifier: identifier, support: root).value(defaults: defaults)
         try check(original != rotated && rotated == after && after.count == 43, "文件模式重置令牌后未持久化")
-        try check(defaults.object(forKey: ExternalAccessToken.localStorageKey) is Bool, "存储方式应只记录开关")
+        try check(defaults.object(forKey: ExternalAccessToken.localStorageKey) is Bool, "偏好应只记录是否已创建本机令牌")
     }
 
     /// 以临时偏好模拟首次运行和下次启动，不接触应用自身的钥匙串与配置。

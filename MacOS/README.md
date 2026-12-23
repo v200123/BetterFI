@@ -35,24 +35,25 @@ zsh MacOS/build.sh
 
 ## 通知
 
-在「设置 → 通知」中打开 macOS 通知中心或展开远程通道。中心通知只显示文字，首次开启或测试时申请系统权限。远程通道填写参数后，点「发送测试」试发到当前填写的接收方，再点「保存」并打开该通道开关。保存前的改动只用于测试。关闭开关保留设置，「清除配置」会删除该通道的钥匙串条目。
+在「设置 → 通知」中打开 macOS 通知中心或展开远程通道。中心通知只显示文字，首次开启或测试时申请系统权限。远程通道填写参数后，点「发送测试」试发到当前填写的接收方，再点「保存」并打开该通道开关。保存前的改动只用于测试。关闭开关保留设置，「清除配置」会删除该通道的本机配置文件。
 
 - 远程通道包括 Webhook、WebSocket、飞书、企业微信、微信 ClawBot、钉钉、QQ 官方机器人、OneBot、电子邮件、Bark、Telegram、Discord、消息推、Server 酱、MeoW 和 Gotify。推送使用独立的短时进程，无须开启本机 HTTP 或 MCP 服务。WebSocket 每条消息连接一次。
 - QQ 和微信按页面提示绑定，成功后点击「保存」。Discord Bot 可以直接填写频道和私信用户 ID，或读取机器人可以访问的服务器、频道和成员清单。
-- 默认关闭所有通道、截图和脚本消息。地址、凭据、收件人和机器人会话存放在本机登录钥匙串。偏好设置只记录开关、事件和配置过的通道名称。
+- 默认关闭所有通道、截图和脚本消息。地址、凭据、收件人和机器人会话按通道保存在 `~/Library/Application Support/<应用标识>.notifications/<通道 ID>.json`。目录权限为 `0700`，文件权限为 `0600`。文件未加密，同一账户下有访问权限的程序可以读取。偏好设置只记录开关、事件和配置过的通道名称。
+- 升级后应用不会主动访问旧钥匙串。未迁移的通道可在「清除配置」后重新填写并保存。先确认手头有原凭据。
 - 开启截图后，支持图片的远程通道在推送或测试时会尝试截取原神窗口。图片在内存里遮挡 UID，仍可能包含聊天内容。录屏未授权或窗口不可用时发送文字。飞书附图还需配置能上传图片的应用凭据。
 - 未勾选任何事件时接收全部已授权事件。可筛选七圣对局、音游、配置组、自动吃药、任务异常和取消、脚本消息与错误。配置组摘要包含执行次数和耗时。Mac 端尚无可执行的「一条龙」流程，无法生成对应的体力和每日委托摘要。
 - 允许脚本通知后，地图脚本可用 `notification.send("采集完成")` 和 `notification.error("路线执行失败")` 发送文字。两种消息共用每分钟 5 条的限额，脚本无法指定通道或读取凭据。
 
 ### 通知离线检查
 
-在仓库根目录用 Swift 6、.NET 10 和 Node.js 运行。测试使用内存凭据和随机回环端口，不启动主程序，也不连接真实的推送账号。Swift 检查程序与发布出的 ExternalAccess 目录需处于同一级。
+在仓库根目录用 Swift 6、.NET 10 和 Node.js 运行。测试使用虚构凭据、临时目录和随机回环端口，不启动主程序，也不连接真实的推送账号。Swift 检查程序与发布出的 ExternalAccess 目录需处于同一级。
 
 ```zsh
 test_dir=$(mktemp -d)
 dotnet publish MacOS/ExternalAccess/BetterFI.Mac.ExternalAccess.csproj -c Release -r osx-arm64 --self-contained true -o "$test_dir/ExternalAccess"
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
-    MacOS/App/{ExternalAccessProcess,NotificationChannel,NotificationStore,NotificationService}.swift \
+    MacOS/App/{ExternalAccessProcess,LocalCredentialFile,NotificationChannel,NotificationStore,NotificationService}.swift \
     MacOS/Tests/NotificationServiceChecks.swift -o "$test_dir/NotificationServiceChecks"
 node MacOS/Tests/NotificationChecks.mjs "$test_dir/ExternalAccess/BetterFI.Mac.ExternalAccess" "$test_dir/NotificationServiceChecks"
 ```
@@ -103,10 +104,10 @@ PlayCover 每次启动原神都先使用触屏。BetterFI 只模拟触屏点击�
 
 使用同一端口，分别开启所需协议。所有连接都需发送 `Authorization: Bearer <访问令牌>`，WebSocket 在握手时发送。服务仅监听本机 IPv4 回环地址。复制的客户端配置含有明文令牌，请勿分享或提交到版本库。点击「重置令牌」后需要更新各客户端配置。
 
-外部服务默认将共享令牌保存在 macOS 登录钥匙串。可在「访问令牌」下开启「使用本机文件保存令牌，启动时免钥匙串确认」。切换存储方式沿用当前令牌，迁移时系统可能要求一次授权。开启后，服务启动、复制配置和令牌重置均只使用本机文件，通知凭据仍由钥匙串管理。
+外部服务启动、复制配置和令牌重置均只使用本机文件。已有本机令牌继续沿用。旧版只在钥匙串保存令牌且未迁移的用户，首次使用时会生成新的本机令牌，需要更新客户端配置。
 
 - 文件位于 `~/Library/Application Support/<应用标识>.external-access/bearer-token`，目录权限为 `0700`，文件权限为 `0600`。令牌以未加密的随机字节保存，同一账户下有文件访问权限的程序可以读取。
-- 文件缺失、损坏或权限不符时，服务不会启动。修复文件后点击「重试」，或重置令牌并更新客户端。文件模式下不再读取旧钥匙串副本，关闭此选项会将当前令牌写回钥匙串并移除本机文件。
+- 已创建过的令牌文件缺失、损坏或权限不符时，服务不会启动。修复文件后点击「重试」，或重置令牌并更新客户端。
 
 - HTTP 在 `/api/v1/` 下提供 GET 查询，路径为 `health`、`version`、`status`、`tcg`、`triggers`、`map` 和 `logs?limit=20`。开启控制后可使用 `POST /api/v1/tasks/stop`。
 - WebSocket 连接 `ws://127.0.0.1:30648/ws/v1/logs`。服务在内存中保留最近 200 条任务日志，连接时先回放再推送，服务重启后清空。
@@ -125,10 +126,10 @@ PlayCover 每次启动原神都先使用触屏。BetterFI 只模拟触屏点击�
     worker="$resources/ExternalAccess/BetterFI.Mac.ExternalAccess"
     node MacOS/Tests/ExternalAccessChecks.mjs "$worker"
     flags=(-parse-as-library -swift-version 6 -target arm64-apple-macosx14.0)
-    xcrun swiftc "${flags[@]}" MacOS/App/ExternalAccessTokenFile.swift \
+    xcrun swiftc "${flags[@]}" MacOS/App/{LocalCredentialFile,ExternalAccessTokenFile}.swift \
         MacOS/Tests/ExternalAccessTokenFileChecks.swift -o "$work/tokens"
     "$work/tokens"
-    xcrun swiftc "${flags[@]}" MacOS/App/ExternalAccess{Process,Service,Token,TokenFile}.swift \
+    xcrun swiftc "${flags[@]}" MacOS/App/LocalCredentialFile.swift MacOS/App/ExternalAccess{Process,Service,Token,TokenFile}.swift \
         MacOS/App/{TcgLocalVision,TcgRecovery,TcgRecoverySession}.swift \
         MacOS/Tests/ExternalAccessServiceChecks.swift -o "$work/service"
     "$work/service" "$worker"

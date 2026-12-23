@@ -134,12 +134,7 @@ struct ExternalAccessControl: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("访问令牌")
             hint("所有连接都需要 Bearer 令牌，包括 WebSocket。")
-            Toggle("使用本机文件保存令牌，启动时免钥匙串确认", isOn: Binding(
-                get: { service.usesLocalToken },
-                set: { service.setLocalToken($0) }
-            ))
-            .toggleStyle(FluentToggleStyle())
-            hint("切换时沿用现有令牌，系统可能要求授权一次。同一账户下有文件读取权限的程序也能读取该令牌。")
+            hint("令牌仅保存在本机文件中，未加密。同一账户下有文件访问权限的程序也能读取。")
             if confirmingReset {
                 Text("重置后旧令牌立即失效，所有客户端都需要更新配置。")
                     .font(fluentFont(12)).foregroundStyle(theme.caution)

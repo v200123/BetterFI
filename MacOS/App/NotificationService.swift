@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UserNotifications
 
-/// 设置、订阅和异步发送共用的会话。游戏操作不等待钥匙串、截图编码或网络请求。
+/// 设置、订阅和异步发送共用的会话。游戏操作不等待本机文件、截图编码或网络请求。
 @MainActor @Observable
 final class NotificationService {
     /// 支持的事件均有对应的 Mac 任务入口。
@@ -18,13 +18,13 @@ final class NotificationService {
     private static let preferenceKey = "BetterFI.NotificationPreferences.v1"
     /// 用户偏好域。
     private let defaults: UserDefaults
-    /// 凭据仅通过钥匙串持久化。
+    /// 凭据仅通过本机文件持久化。
     private let store: any NotificationStorage
     /// 通用选项和各通道开关立即保存。
     var settings: NotificationPreferences {
         didSet { defaults.set(try? JSONEncoder().encode(settings), forKey: Self.preferenceKey) }
     }
-    /// 本次启动已解锁的通道。
+    /// 本次启动已加载的通道。
     private(set) var saved: [String: NotificationFields] = [:]
     /// 未保存的编辑不会参与自动发送。
     var drafts: [String: NotificationFields] = [:]
@@ -32,7 +32,7 @@ final class NotificationService {
     private(set) var messages: [String: String] = [:]
     /// 需要高亮提示的问题。
     private(set) var failed = Set<String>()
-    /// 正在读写钥匙串的通道。
+    /// 正在读写本机文件的通道。
     private(set) var busy = Set<String>()
     /// 手动测试和绑定进程，可随时取消。
     private(set) var manual: [String: NotificationDelivery] = [:]
@@ -83,7 +83,7 @@ final class NotificationService {
         if error { failed.insert(id) } else { failed.remove(id) }
     }
 
-    /// 初次展开或首次发送时解锁对应账号，失败时保留现有配置。
+    /// 初次展开或首次发送时加载对应账号，失败时保留现有配置。
     func load(_ channel: NotificationChannel) async {
         let id = channel.id
         guard settings.saved.contains(id), saved[id] == nil, busy.insert(id).inserted else { return }
@@ -92,9 +92,9 @@ final class NotificationService {
             let fields = try await store.read(id)
             saved[id] = fields
             drafts[id] = channel.cleaned(fields)
-            report(id, "已从钥匙串读取")
+            report(id, "已从本机文件读取")
         } catch {
-            report(id, "无法读取钥匙串，请解锁并重试。", error: true)
+            report(id, "无法读取本机配置，请检查文件和权限，或清除配置后重新填写。", error: true)
         }
     }
 
@@ -117,12 +117,12 @@ final class NotificationService {
             }
             return true
         } catch {
-            report(id, "无法写入钥匙串，原配置已保留。", error: true)
+            report(id, "无法写入本机文件，原配置已保留。", error: true)
             return false
         }
     }
 
-    /// 参数不完整或旧凭据未解锁时禁止覆盖。
+    /// 参数不完整或旧凭据未加载时禁止覆盖。
     func save(_ channel: NotificationChannel, clear: Bool = false) async {
         let id = channel.id
         guard clear || !settings.saved.contains(id) || saved[id] != nil else { return }
@@ -131,7 +131,7 @@ final class NotificationService {
         if await commit(clear ? nil : fields, id: id) {
             if clear && id == "Discord" { resetDiscord() }
             drafts[id] = clear ? nil : fields
-            report(id, clear ? "已清除配置并关闭通知" : "已保存到钥匙串")
+            report(id, clear ? "已清除配置并关闭通知" : "已保存到本机文件")
         }
     }
 
@@ -195,7 +195,7 @@ final class NotificationService {
          "success": success, "timestamp": Int(Date().timeIntervalSince1970)]
     }
 
-    /// 按订阅筛选，不启用任何通道时不截图、不访问钥匙串、不启动进程。
+    /// 按订阅筛选，不启用任何通道时不截图、不访问本机文件、不启动进程。
     func post(_ code: String, _ message: String, success: Bool = true) {
         guard settings.allows(code) else { return }
         if settings.local { Task { await showLocal(message) } }

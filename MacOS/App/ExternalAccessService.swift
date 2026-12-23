@@ -48,9 +48,7 @@ final class ExternalAccessService {
     private let defaults: UserDefaults
     /// 随应用发布的独立可执行文件。
     private let executable: URL
-    /// 本机文件模式下不访问登录钥匙串。存储方式独立于协议和端口设置。
-    private(set) var usesLocalToken: Bool
-    /// 离线检查注入模拟令牌，正常使用时从选定存储读取。
+    /// 离线检查注入模拟令牌，正常使用时从本机文件读取。
     private let credential: ((Bool) throws -> String)?
     /// 服务需要重启时先等旧进程释放端口。
     @ObservationIgnored private var restarting = false
@@ -61,12 +59,11 @@ final class ExternalAccessService {
     /// 复用主界面的轻提示。
     @ObservationIgnored private var notify: ((String) -> Void)?
 
-    /// 恢复设置时不产生钥匙串请求，等待主应用完成初始化。
+    /// 恢复设置时不读取凭据，等待主应用完成初始化。
     init(defaults: UserDefaults = .standard,
          executable: URL = Bundle.main.bundleURL.appending(path: "Contents/Resources/ExternalAccess/BetterFI.Mac.ExternalAccess"),
          credential: ((Bool) throws -> String)? = nil) {
         self.defaults = defaults
-        usesLocalToken = defaults.bool(forKey: ExternalAccessToken.localStorageKey)
         self.executable = executable
         self.credential = credential
         if let data = defaults.data(forKey: Self.settingsKey),
@@ -113,7 +110,7 @@ final class ExternalAccessService {
         }
         guard let token = readToken() else {
             canRetry = true
-            status = usesLocalToken ? "无法读取本机访问令牌，请检查文件或重置令牌。" : "无法读取访问令牌，请检查登录钥匙串后重试。"
+            status = "无法读取本机访问令牌，请检查文件或重置令牌。"
             return
         }
         let process = ExternalAccessProcess()
@@ -187,27 +184,12 @@ final class ExternalAccessService {
     /// 读取或轮换凭据，在设置页更新可供比对的末尾字符。
     private func readToken(rotate: Bool = false) -> String? {
         do {
-            let token = try credential?(rotate) ?? ExternalAccessToken().value(local: usesLocalToken, rotate: rotate)
+            let token = try credential?(rotate) ?? ExternalAccessToken().value(rotate: rotate, defaults: defaults)
             maskedToken = "••••••••" + token.suffix(4)
             return token
         } catch {
             notify?(error.localizedDescription)
             return nil
-        }
-    }
-
-    /// 迁移成功后才记住存储位置。令牌不变，运行中的客户端无需重新连接。
-    func setLocalToken(_ enabled: Bool) {
-        guard enabled != usesLocalToken else { return }
-        do {
-            let token = try ExternalAccessToken().move(toLocal: enabled)
-            defaults.set(enabled, forKey: ExternalAccessToken.localStorageKey)
-            usesLocalToken = enabled
-            maskedToken = "••••••••" + token.suffix(4)
-            if settings.enabled && canRetry { restart() }
-            notify?(enabled ? "已改用本机令牌文件。" : "访问令牌已改存到登录钥匙串。")
-        } catch {
-            notify?(error.localizedDescription)
         }
     }
 

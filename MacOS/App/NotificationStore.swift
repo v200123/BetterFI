@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// 只把开关和通道名称保存到偏好设置。空订阅集合沿用桌面端的全部事件约定。
 struct NotificationPreferences: Codable, Equatable {
@@ -32,45 +31,38 @@ protocol NotificationStorage: Sendable {
     func write(_ values: NotificationFields?, id: String) async throws
 }
 
-/// 单独串行访问钥匙串，按通道隔离敏感网址、凭据和接收人。
+/// 单独串行访问本机文件，按通道隔离敏感网址、凭据和接收人。
 actor NotificationStore: NotificationStorage {
-    /// 拒绝访问、锁定及解码异常都不能当作空设置覆盖。
+    /// 拒绝访问和解码异常都不能当作空设置覆盖。
     enum Failure: Error { case inaccessible }
 
-    /// 只查询应用自己的通用密码。
-    private func query(_ id: String) throws -> [String: Any] {
-        guard let bundle = Bundle.main.bundleIdentifier else { throw Failure.inaccessible }
-        return [kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "\(bundle).notifications", kSecAttrAccount as String: id]
+    /// 主应用和独立版本使用不同目录，测试时可注入临时目录。
+    private let directory: URL?
+
+    /// 仅构建路径，未启用通道时不访问磁盘。
+    init(identifier: String? = Bundle.main.bundleIdentifier, support: URL = .applicationSupportDirectory) {
+        directory = identifier.flatMap { id in
+            guard !id.isEmpty, !id.contains("/") else { return nil }
+            return support.appending(path: "\(id).notifications", directoryHint: .isDirectory)
+        }
+    }
+
+    /// 文件名仅取自内置通道，限制损坏文件的读取大小。
+    private func file(_ id: String) throws -> LocalCredentialFile {
+        guard let directory, NotificationChannel.all.contains(where: { $0.id == id }) else { throw Failure.inaccessible }
+        return LocalCredentialFile(directory: directory, name: "\(id).json", sizes: 1...1_048_576)
     }
 
     /// 仅在打开已配置的通道或首次自动发送时读取。
     func read(_ id: String) throws -> NotificationFields {
-        var request = try query(id)
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { throw Failure.inaccessible }
-        return try JSONDecoder().decode(NotificationFields.self, from: data)
+        try JSONDecoder().decode(NotificationFields.self, from: file(id).read())
     }
 
-    /// 明确删除或原地更新，旧条目读取失败时不会从编辑器进入更新分支。
+    /// 明确删除或原子更新，旧配置读取失败时不会从编辑器进入更新分支。
     func write(_ values: NotificationFields?, id: String) throws {
-        var item = try query(id)
-        guard let values else {
-            let status = SecItemDelete(item as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.inaccessible }
-            return
-        }
-        let data = try JSONEncoder().encode(values)
-        let update = [kSecValueData as String: data]
-        var status = SecItemUpdate(item as CFDictionary, update as CFDictionary)
-        if status == errSecItemNotFound {
-            item[kSecValueData as String] = data
-            status = SecItemAdd(item as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw Failure.inaccessible }
+        let target = try file(id)
+        guard let values else { return try target.remove() }
+        try target.write(JSONEncoder().encode(values))
     }
 }
 
