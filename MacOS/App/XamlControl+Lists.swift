@@ -52,6 +52,8 @@ extension XamlControl {
                 }
             }
         case "TreeList" where page == "MapPathingPage":
+            // 直接从仓库开始导航时，无需再打开编辑器才能切换目标或停止。
+            MapNavigationControls(model: session.model)
             if let message = session.model.maps.executionMessage {
                 Text(message)
                     .font(fluentFont(13))

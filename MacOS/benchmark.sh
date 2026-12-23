@@ -5,6 +5,15 @@ project_dir=${0:A:h}
 mkdir -p "$project_dir/bin"
 resources="$project_dir/bin/Build.noindex/BetterFI.app/Contents/Resources"
 
+# 校验本地仓库缓存及请求次数，不下载官方文件。
+if [[ -z "${1:-}" || "${1:-}" == "--map-repository" ]]; then
+    xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+        "$project_dir"/App/{MapRouteRepository,MapRoute,MapRoutePoint,MapRouteValue,MapRouteScene,MapRouteError}.swift \
+        "$project_dir/Tests/MapRouteRepositoryChecks.swift" -o "$project_dir/bin/MapRouteRepositoryChecks"
+    "$project_dir/bin/MapRouteRepositoryChecks"
+    if [[ "${1:-}" == "--map-repository" ]]; then exit 0; fi
+fi
+
 # 只生成测试画面，无需预先构建应用或连接游戏。
 if [[ "${1:-}" == "--map-input" ]]; then
     xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

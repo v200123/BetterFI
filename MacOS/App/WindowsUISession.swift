@@ -8,6 +8,8 @@ import SwiftUI
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
         case routes, routeSettings, scripts, dispatcher, redeem, keyMacros
+        /// 地图追踪页直接打开官方路线仓库。
+        case routeRepository
         var id: String { rawValue }
     }
 
@@ -333,6 +335,8 @@ final class WindowsUISession {
             return { self.closePickRules?() }
         case "OpenDevToolsCommand" where page == "MapPathingPage":
             return { self.dialog = .routes }
+        case "OpenLocalScriptRepoCommand" where page == "MapPathingPage":
+            return { self.dialog = .routeRepository }
         case "OpenSettingsCommand" where page == "MapPathingPage":
             return { self.dialog = .routeSettings }
         case "OpenScriptsFolderCommand" where page == "MapPathingPage":

@@ -4,8 +4,8 @@ import SwiftUI
 struct MapRouteRepositoryView: View {
     /// 沿用当前运行设置和手柄方案。
     let model: GameProbeModel
-    /// 导入完成后由调度器选中新组。
-    let imported: (MapDispatchGroup) -> Void
+    /// 地图页直接保存配置组，调度器沿用原有的选中和保存流程。
+    let imported: (MapDispatchGroup) throws -> Void
     /// 关闭仓库时取消尚未完成的网络访问。
     @Environment(\.dismiss) private var dismiss
     /// 完整路线索引。
@@ -24,6 +24,10 @@ struct MapRouteRepositoryView: View {
     @State private var issues: [String: String] = [:]
     /// 导入前集中展示所选路线和检查结果。
     @State private var reviewing = false
+    /// 仅创建自动运行配置组时检查手柄，普通路线可以单独导入。
+    @State private var createsGroup = false
+    /// 缓存状态独立于下载进度和操作提示。
+    @State private var cacheStatus = ""
     /// 网络和导入状态。
     @State private var message = ""
     /// 当前检查的生命周期。
@@ -56,11 +60,12 @@ struct MapRouteRepositoryView: View {
             HStack {
                 Text("脚本仓库 · 地图路线").font(.title2.bold())
                 Spacer()
+                Text(cacheStatus).font(.caption).foregroundStyle(.secondary)
                 if loading || checking != nil { ProgressView().controlSize(.small) }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text(mapping).foregroundStyle(.secondary)
-            Text("单选「手动导航」可直接看路线，无需开启手柄。自动跑图请先检查手柄映射，传送需手动完成。")
+            Text("导入地图追踪和手动导航无需手柄。自动跑图请先检查手柄映射，传送需手动完成。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             if !reviewing {
                 HStack {
@@ -70,6 +75,7 @@ struct MapRouteRepositoryView: View {
                     }.frame(width: 165)
                     TextField("搜索路线、地区或作者", text: $search).textFieldStyle(.roundedBorder)
                     Button("刷新") { reload += 1 }.disabled(loading || checking != nil)
+                        .help("联网更新索引。日常打开优先使用本地缓存，路线变更后按需重新下载。")
                 }
             }
             let visible = filtered
@@ -100,7 +106,7 @@ struct MapRouteRepositoryView: View {
                 if reviewing {
                     Button("返回选择") { resetReview() }
                     Spacer()
-                    Button("导入可用路线并新建组（\(checked.count)）") { save() }
+                    Button(createsGroup ? "导入可用路线并新建组（\(checked.count)）" : "保存到地图追踪（\(checked.count)）") { save() }
                         .buttonStyle(.borderedProminent)
                         .disabled(checking != nil || checked.isEmpty || !model.canStartMapTask)
                 } else {
@@ -109,7 +115,9 @@ struct MapRouteRepositoryView: View {
                     Spacer()
                     Button("手动导航", systemImage: "location.north.line") { navigate() }
                         .disabled(loading || checking != nil || selected.count != 1 || !model.canStartMapTask)
-                    Button("检查手柄映射") { checkSelection() }
+                    Button("导入地图追踪") { checkSelection(forGroup: false) }
+                        .disabled(loading || checking != nil || selected.isEmpty || !model.canStartMapTask)
+                    Button("检查手柄映射") { checkSelection(forGroup: true) }
                         .buttonStyle(.borderedProminent).disabled(loading || checking != nil || selected.isEmpty)
                 }
             }
@@ -118,12 +126,24 @@ struct MapRouteRepositoryView: View {
         .task(id: reload) {
             loading = true
             defer { loading = false }
-            message = "正在读取 BetterGI 官方路线索引…"
+            message = reload == 0 ? "正在读取路线索引…" : "正在刷新官方路线索引…"
             do {
-                items = try await MapRouteRepository.load()
+                let catalog = try await MapRouteRepository.shared.load(refresh: reload != 0)
+                try Task.checkCancellation()
+                items = catalog.items
+                if let date = catalog.savedAt {
+                    cacheStatus = "本地缓存 · " + date.formatted(date: .abbreviated, time: .shortened)
+                } else {
+                    cacheStatus = "索引未能保存，仅本次可用"
+                }
+                if !category.isEmpty, !items.contains(where: { $0.category == category }) { category = "" }
                 selected.formIntersection(items.map(\.id))
                 message = ""
-            } catch { if !Task.isCancelled { message = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = items.isEmpty ? "无法读取路线索引，请检查网络后点击刷新。\(error.localizedDescription)"
+                    : "刷新失败，继续使用原有索引。\(error.localizedDescription)"
+            }
         }
         .onDisappear { checking?.cancel() }
     }
@@ -135,7 +155,7 @@ struct MapRouteRepositoryView: View {
         checking = Task {
             defer { checking = nil }
             do {
-                let route = try await MapRouteRepository.read(item)
+                let route = try await MapRouteRepository.shared.read(item)
                 try Task.checkCancellation()
                 try model.startNavigation(route)
                 dismiss()
@@ -144,12 +164,13 @@ struct MapRouteRepositoryView: View {
     }
 
     /// 从仓库顺序逐条检查；失败不影响同组选中的其他路线。
-    private func checkSelection() {
+    private func checkSelection(forGroup: Bool) {
         let options = model.maps.options
-        guard options.useController == true, model.controllerMode.enabled else {
+        if forGroup && (options.useController != true || !model.controllerMode.enabled) {
             message = "请先开启首页「手柄模式」及地图追踪 → 运行设置 → 手柄跑图。"
             return
         }
+        createsGroup = forGroup
         reviewing = true
         let selection = items.filter { selected.contains($0.id) }
         checking = Task {
@@ -158,9 +179,9 @@ struct MapRouteRepositoryView: View {
                 guard !Task.isCancelled else { return }
                 message = "正在检查 \(index + 1) / \(selection.count)"
                 do {
-                    let route = try await MapRouteRepository.read(item)
+                    let route = try await MapRouteRepository.shared.read(item)
                     guard !Task.isCancelled else { return }
-                    try model.validateControllerRoute(route, options: options)
+                    if forGroup { try model.validateControllerRoute(route, options: options) }
                     if let point = route.points.first, let scene = MapRouteScene(rawValue: route.mapName) {
                         let anchor = point.type == "teleport" ? catalog?.nearest(to: point, on: scene)?.1 : nil
                         let label: String
@@ -193,7 +214,7 @@ struct MapRouteRepositoryView: View {
         reviewing = false
     }
 
-    /// 确认后按仓库顺序加入新组，保留用户已有的配置和同名文件。
+    /// 确认后按仓库顺序保存路线，保留已有同名文件和编辑器草稿。
     private func save() {
         let routes = items.filter { checked[$0.id] != nil }
         guard let first = routes.first else { return }
@@ -201,11 +222,15 @@ struct MapRouteRepositoryView: View {
         do {
             for item in routes {
                 guard let route = checked[item.id] else { continue }
-                try model.validateControllerRoute(route, options: model.maps.options)
+                if createsGroup { try model.validateControllerRoute(route, options: model.maps.options) }
                 let path = try MapRouteLibrary.importRoute(route, named: item.name)
-                group.entries.append(.init(file: path))
+                if createsGroup { group.entries.append(.init(file: path)) }
             }
-            imported(group)
+            if createsGroup {
+                try imported(group)
+            } else {
+                model.maps.executionMessage = "已保存 \(routes.count) 条路线，请在地图追踪列表中打开。"
+            }
             dismiss()
         } catch { message = error.localizedDescription }
     }

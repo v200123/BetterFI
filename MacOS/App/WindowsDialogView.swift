@@ -27,6 +27,8 @@ struct WindowsDialogView: View {
                 MapTrackingView(model: session.model)
                     .frame(width: 840, height: 600)
             }
+        case .routeRepository:
+            MapRouteRepositoryView(model: session.model, imported: session.model.maps.appendGroup)
         case .routeSettings:
             @Bindable var maps = session.model.maps
             chrome("设置") {

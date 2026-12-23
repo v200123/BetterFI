@@ -9,12 +9,15 @@ struct MapTrackingView: View {
     @State private var isImporting = false
     /// 仅在手动打开后创建视频分析会话。
     @State private var learnsVideo = false
+    /// 编辑器和地图追踪首页共用同一个仓库。
+    @State private var showsRepository = false
 
     var body: some View {
         @Bindable var maps = model.maps
         BetterFIPageLayout(title: "地图追踪") {
             HStack {
                 Button("新建路线", systemImage: "plus", action: maps.newRoute)
+                Button("脚本仓库", systemImage: "archivebox") { showsRepository = true }
                 Button("导入 JSON", systemImage: "square.and.arrow.down") { isImporting = true }
                 Button("导出 JSON", systemImage: "square.and.arrow.up", action: export)
                     .disabled(maps.route.points.isEmpty)
@@ -89,6 +92,9 @@ struct MapTrackingView: View {
                 .disabled(model.hasExclusiveTask)
         }
         .sheet(isPresented: $learnsVideo) { VideoRouteLearningView(model: model) }
+        .sheet(isPresented: $showsRepository) {
+            MapRouteRepositoryView(model: model, imported: maps.appendGroup)
+        }
         .sheet(isPresented: $showsSettings) {
             MapRouteSettingsView(options: $maps.options) {
                 do { try maps.saveOptions() } catch { model.showMapError(error) }

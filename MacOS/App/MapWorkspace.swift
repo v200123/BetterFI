@@ -102,6 +102,11 @@ final class MapWorkspace {
             let file = try MapRouteLibrary.importRoute(route, named: fileName + ".json")
             group.entries.append(.init(file: file, enabled: false))
         }
+        try appendGroup(group)
+    }
+
+    /// 地图追踪可在调度器未打开时导入配置组，写入成功后再更新界面。
+    func appendGroup(_ group: MapDispatchGroup) throws {
         let updated = groups + [group]
         try Self.write(updated, file: "MapDispatchGroups.json")
         groups = updated
