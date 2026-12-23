@@ -18,6 +18,8 @@ final class MapRouteExecutor {
     private var lastWalkSlot: Int?
     private var lastGuardianSkill: ContinuousClock.Instant?
     private var lastGadgetUse: ContinuousClock.Instant?
+    /// 元素采集按槽位记录战技就绪时间，普攻采集不等待。
+    private var collectionReady: [Int: ContinuousClock.Instant] = [:]
 
     init(game: MapGameSession, scene: MapRouteScene, method: String, options: MapRouteOptions,
          status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
@@ -58,7 +60,8 @@ final class MapRouteExecutor {
                     previousMode = nil
                 } else {
                     try await switchCharacter(to: options.walkingSlot)
-                    try await move(to: point, enablePick: enablePick)
+                    let nextMode = index + 1 < route.points.count ? route.points[index + 1].moveMode : nil
+                    try await move(to: point, nextMode: nextMode, enablePick: enablePick)
                     previousMode = point.moveMode
                 }
                 try await act(at: point)
@@ -83,7 +86,7 @@ final class MapRouteExecutor {
     }
 
     /// 使用连续坐标反馈走向目标，中断定位时停止输入，避免按旧坐标盲走。
-    private func move(to point: MapRoutePoint, enablePick: Bool) async throws {
+    private func move(to point: MapRoutePoint, nextMode: String?, enablePick: Bool) async throws {
         let tolerance: Double = point.type == "target" ? 4.5 : 10
         let deadline = ContinuousClock.now + .seconds(60)
         let orientationOnly = point.type == "orientation"
@@ -94,6 +97,7 @@ final class MapRouteExecutor {
         var recoveryCount = 0
         var misses = 0
         var steps = 0
+        var dash = MapVaresaDash()
 
         while ContinuousClock.now < deadline {
             let frame = try await game.capture()
@@ -149,7 +153,25 @@ final class MapRouteExecutor {
                 try await Task.sleep(for: .milliseconds(260))
             }
             try await maintainParty()
-            try await advance(mode: point.moveMode, distance: distance)
+            if let slot = options.varesaSlot, (1...4).contains(slot),
+               MapVaresaDash.canEnter(mode: point.moveMode, nextMode: nextMode, distance: distance) {
+                // 切人后必须重新取帧，避免用上一角色的技能栏判断充能。
+                let switching = slot != lastWalkSlot
+                try await switchCharacter(to: slot)
+                let current = switching ? try await game.capture() : frame
+                if dash.shouldCast(in: current) {
+                    try await game.keys([kVK_ANSI_W, kVK_ANSI_E], .milliseconds(300))
+                    try await game.key(kVK_ANSI_W, .milliseconds(200))
+                } else {
+                    // 夜魂疾冲期间不额外按 Shift，充能耗尽时继续普通移动。
+                    try await advance(mode: "walk", distance: distance)
+                }
+            } else {
+                if let slot = options.varesaSlot, lastWalkSlot == slot {
+                    try await switchCharacter(to: options.walkingSlot)
+                }
+                try await advance(mode: point.moveMode, distance: distance)
+            }
             steps += 1
             steady += 1
             if enablePick && steps.isMultiple(of: 3) { _ = try await pick(try await game.capture()) }
@@ -212,8 +234,33 @@ final class MapRouteExecutor {
         }
     }
 
+    /// 采集点复用冷却提示的队伍识别，避免把法器普攻和战技能互换使用。
+    private func gather(_ action: String) async throws {
+        let preferred = options.actionSlot(for: action)
+        let image = try await game.capture()
+        let hud = try await worker.recognize(SkillCooldownHUD?.self, command: .skillCooldownTeam, image: image)
+        guard hud?.coOp != true else { throw MapRouteError("联机状态下无法按单人队伍槽位采集。") }
+        let team = (hud?.team ?? []).map { $0.flatMap(SkillCooldownAvatar.find) }
+        guard let plan = MapRouteSkillPlan.select(action: action, preferred: preferred, team: team) else {
+            throw MapRouteError("未识别到可执行「\(MapRouteActions.title(action))」的角色，请在运行设置中指定槽位。")
+        }
+        let commands = try MapCombatCommands.parse(plan.script)
+        try await switchCharacter(to: plan.slot)
+        if plan.cooldown > 0, let ready = collectionReady[plan.slot], ready > .now {
+            try await Task.sleep(until: ready, clock: .continuous)
+        }
+        if plan.aimDown { try game.rotate(dx: 0, dy: 2000) }
+        let started = ContinuousClock.now
+        try await fight(commands)
+        if plan.cooldown > 0 { collectionReady[plan.slot] = started + .seconds(plan.cooldown) }
+        if plan.aimDown { try await game.resetMiningView() }
+    }
+
     private func act(at point: MapRoutePoint) async throws {
-        try await switchCharacter(to: options.actionSlot(for: point.action))
+        // 需要判断角色的动作先读取队伍，避免在联机状态下提前切人。
+        if ["nahida_collect", "linnea_mining", "pick_up_collect"].contains(point.action) {
+            try await switchCharacter(to: options.actionSlot(for: point.action))
+        }
         switch point.action {
         case "", "force_tp": break
         case "log_output":
@@ -237,11 +284,15 @@ final class MapRouteExecutor {
             try await Task.sleep(for: .milliseconds(800))
             try await collect(limit: 6)
         case "hydro_collect", "electro_collect", "anemo_collect", "pyro_collect":
-            try await game.key(kVK_ANSI_E)
+            try await gather(point.action)
             try await Task.sleep(for: .milliseconds(650))
             try await collect(limit: 6)
         case "mining", "linnea_mining":
-            try await game.key(kVK_ANSI_E, .milliseconds(900))
+            if point.action == "mining" {
+                try await gather(point.action)
+            } else {
+                try await game.key(kVK_ANSI_E, .milliseconds(900))
+            }
             try await Task.sleep(for: .milliseconds(650))
             if !point.actionParameters.localizedCaseInsensitiveContains("disablePickupAround") {
                 try await pickAround(turns: 1)
@@ -317,7 +368,12 @@ final class MapRouteExecutor {
             try await switchCharacter(to: command.slot ?? 0)
             let hold = Duration.seconds(command.seconds ?? 0.12)
             switch command.name {
-            case "attack", "普攻", "普通攻击": try await game.attack(hold: hold)
+            case "attack", "普攻", "普通攻击":
+                // 原版 attack(n) 每 200 毫秒点按一次；持续按住鼠标是 charge(n)。
+                for _ in 0..<command.attackCount {
+                    try await game.attack()
+                    try await Task.sleep(for: .milliseconds(115))
+                }
             case "charge", "重击": try await game.attack(hold: .seconds(command.seconds ?? 0.9))
             case "e", "skill", "战技": try await game.key(kVK_ANSI_E, hold)
             case "q", "burst", "爆发": try await game.key(kVK_ANSI_Q, hold)

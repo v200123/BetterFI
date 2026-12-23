@@ -50,7 +50,7 @@ final class MapRouteTeleporter {
             try Task.checkCancellation()
             let bounds = try await worker.recognize(MapScreenBounds?.self, command: .mapBounds, image: frame)
             if let projected = bounds?.project(x: target.x, y: target.y) {
-                if (0.13...0.82).contains(projected.x) && (0.13...0.86).contains(projected.y) {
+                if MapScreenBounds.canSelect(projected, in: CGSize(width: frame.width, height: frame.height)) {
                     location = projected
                     break
                 }
@@ -58,9 +58,8 @@ final class MapRouteTeleporter {
                     try await switchArea(area, on: frame)
                     switchedCountry = true
                 } else {
-                    let dx = min(max(0.5 - projected.x, -0.34), 0.34)
-                    let dy = min(max(0.5 - projected.y, -0.33), 0.33)
-                    try await game.drag(from: CGPoint(x: 0.5, y: 0.5), to: CGPoint(x: 0.5 + dx, y: 0.5 + dy))
+                    let drag = MapScreenBounds.dragToCenter(projected)
+                    try await game.drag(from: drag.start, to: drag.end)
                 }
             } else if !switchedCountry {
                 try await switchArea(area, on: frame)

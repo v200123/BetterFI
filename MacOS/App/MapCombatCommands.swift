@@ -7,6 +7,9 @@ enum MapCombatCommands {
         let slot: Int?
         let name: String
         let seconds: Double?
+
+        /// 上游从第 0 毫秒开始，每 200 毫秒发送一次普攻，包含恰好到达的终点。
+        var attackCount: Int { 1 + Int(((seconds ?? 0) * 1000).rounded()) / 200 }
     }
 
     static func parse(_ script: String) throws -> [Command] {

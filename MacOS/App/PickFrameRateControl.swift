@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// 自动拾取卡片中的取帧选项。
+/// 自动拾取卡片中的取帧选项，手柄适配在通用功能设置中配置。
 struct PickFrameRateControl: View {
     let model: GameProbeModel
     let theme: FluentTheme
 
+    /// 两种输入方式共用原有的捕获帧率上限。
     var body: some View {
         let rates = GameProbeModel.supportedPickFrameRates
-        HStack(alignment: .center, spacing: 16) {
+        return HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("连续取帧上限")
                     .font(fluentFont(14, .semibold))

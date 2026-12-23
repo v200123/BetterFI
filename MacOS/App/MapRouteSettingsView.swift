@@ -18,6 +18,9 @@ struct MapRouteSettingsView: View {
                 TextField("队伍名称", text: $options.partyName)
                     .modifier(FluentFieldStyle())
                 slot("行走位", selection: $options.walkingSlot)
+                slot("瓦雷莎赶路", selection: Binding(get: { options.varesaSlot ?? 0 }, set: {
+                    options.varesaSlot = $0 == 0 ? nil : $0
+                }))
                 slot("生存位", selection: $options.guardianSlot)
                 Stepper("生存位战技间隔 \(options.guardianIntervalSeconds) 秒", value: $options.guardianIntervalSeconds, in: 0...120)
                 Toggle("长按生存位战技", isOn: $options.guardianHold)
@@ -25,16 +28,17 @@ struct MapRouteSettingsView: View {
                 Toggle("提瓦特低血量时前往七天神像", isOn: $options.recoverAtStatue)
                 slot("纳西妲", selection: $options.nahidaSlot)
                 slot("莉奈娅", selection: $options.linneaSlot)
-                slot("水元素采集", selection: $options.hydroSlot)
-                slot("雷元素采集", selection: $options.electroSlot)
-                slot("风元素采集", selection: $options.anemoSlot)
-                slot("火元素采集", selection: $options.pyroSlot)
-                slot("挖矿", selection: $options.miningSlot)
+                slot("水元素采集", selection: $options.hydroSlot, automatic: true)
+                slot("雷元素采集", selection: $options.electroSlot, automatic: true)
+                slot("风元素采集", selection: $options.anemoSlot, automatic: true)
+                slot("火元素采集", selection: $options.pyroSlot, automatic: true)
+                slot("挖矿", selection: $options.miningSlot, automatic: true)
                 slot("聚集材料", selection: $options.lootSlot)
                 TextField("自动战斗策略", text: $options.fightStrategy, axis: .vertical)
                     .lineLimit(2...5)
                     .modifier(FluentFieldStyle(multiline: true, minimumHeight: 70))
             }
+            .formStyle(.grouped)
             HStack {
                 Spacer()
                 Button("完成") {
@@ -48,9 +52,9 @@ struct MapRouteSettingsView: View {
         .frame(minWidth: 480, minHeight: 520, idealHeight: 660)
     }
 
-    private func slot(_ title: String, selection: Binding<Int>) -> some View {
+    private func slot(_ title: String, selection: Binding<Int>, automatic: Bool = false) -> some View {
         Picker(title, selection: selection) {
-            Text("未指定").tag(0)
+            Text(automatic ? "自动识别" : "未指定").tag(0)
             ForEach(1...4, id: \.self) { Text("\($0) 号位").tag($0) }
         }
     }

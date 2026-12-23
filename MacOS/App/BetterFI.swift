@@ -32,6 +32,10 @@ struct BetterFI: App {
                 openSkillCooldownRules: { openWindow(id: SkillCooldownRuleWindow.sceneID) },
                 onAttachWindow: { appDelegate.mainWindow = $0 }
             )
+            // 从系统设置返回后只检查当前进程，不触发新的授权请求。
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                model.refreshPermissions()
+            }
             .onDisappear(perform: model.stopCapture)
         }
         .windowStyle(.hiddenTitleBar)
@@ -39,6 +43,19 @@ struct BetterFI: App {
         .defaultSize(width: CGFloat(Double(mainWindow?["Width"] ?? "") ?? 1050),
                      height: CGFloat(Double(mainWindow?["Height"] ?? "") ?? 700))
         .commands {
+            CommandMenu("权限") {
+                Text(model.permissionStatus)
+                Divider()
+                Button("申请录屏权限…", action: model.requestScreenPermission)
+                    .disabled(model.screenAccessGranted)
+                Button("申请辅助功能权限…", action: model.requestInputPermission)
+                    .disabled(model.inputAccessGranted)
+                Button("重新检查权限", action: model.refreshPermissions)
+                // 方便在系统设置中添加当前这份应用，避免选到同名备份。
+                Button("在访达中显示当前应用") {
+                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                }
+            }
             CommandMenu("任务") {
                 Button("停止当前任务", action: model.cancel)
                     .keyboardShortcut(.cancelAction)
@@ -97,9 +114,10 @@ struct BetterFI: App {
             }
             Divider()
             Text(model.status)
+            if model.status != model.permissionStatus { Text(model.permissionStatus) }
             Button("检查权限", action: model.refreshPermissions)
             Button("测试地图键 M", action: model.testMapKey).disabled(model.isBusy)
-            Button("识别 \(model.autoPickKey) 提示", action: model.inspectPrompt).disabled(model.isBusy)
+            Button("识别 \(model.pickPromptLabel) 提示", action: model.inspectPrompt).disabled(model.isBusy)
             Button("尝试拾取一次", action: model.pickOnce).disabled(model.isBusy)
             Divider()
             Button("停止当前任务", action: model.cancel)

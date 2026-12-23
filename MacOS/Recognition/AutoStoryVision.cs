@@ -5,7 +5,7 @@ using OpenCvSharp;
 namespace BetterFI.Mac.Recognition;
 
 /// <summary>在同一工作进程内复用剧情模板，按触发状态只检查需要的画面区域。</summary>
-internal sealed class AutoStoryVision(string directory) : IDisposable
+internal sealed partial class AutoStoryVision(string directory) : IDisposable
 {
     /// <summary>当前进程所用的窗口缩放比例和已缩放的模板。</summary>
     private readonly Dictionary<(string Name, double Scale, bool Color, bool Mask), (Mat Image, Mat? Mask)> _templates = new();
@@ -96,9 +96,169 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         if (hangout.Options.Count == 0 || hangout.Hangout.Count != 2 || hangout.Hangout.Count(option => option.Selected) != 1)
             throw new InvalidOperationException("普通选项候选不应屏蔽自动邀约分支识别。");
 
-        Console.WriteLine("自动剧情 16:10 缩放、凯瑟琳选项识别和邀约分支检查通过。");
+        // 手柄模式的图标位于底部。单独出现菱形或眼睛时都不能触发。
+        frame.SetTo(new Scalar(62, 56, 53, 255));
+        Place("controller_advance", 844, 1000);
+        Place("controller_hide", 270, 1000);
+        if (vision.Recognize(frame, 0, 'F').Talk)
+            throw new InvalidOperationException("手柄剧情必须同时识别隐藏界面和播放记录。");
+
+        Place("controller_history", 113, 1000);
+        var controller = vision.Recognize(frame, 0, 'F');
+        if (!controller.Talk || !controller.ControllerTalk || !controller.ControllerAdvance || controller.Interaction)
+            throw new InvalidOperationException("未识别手柄模式的对白与推进提示。");
+
+        Cv2.Rectangle(frame, new Rect(844, 1000, 40, 44), new Scalar(62, 56, 53, 255), -1);
+        // 左下角的操作栏足以确认普通对白，底部中央即使没有菱形也应允许推进。
+        var toolbarOnly = vision.Recognize(frame, 0, 'F');
+        if (!toolbarOnly.ControllerTalk || !toolbarOnly.ControllerAdvance || toolbarOnly.Options.Count != 0)
+            throw new InvalidOperationException("手柄对白不能依赖句末菱形。");
+
+        // 任务图标和服务回复都属于待选项，即使同时显示菱形，也不应退回普通对白的快速确认。
+        Place("controller_advance", 844, 1000);
+        Place("icon_exclamation", 1110, 520);
+        var mission = vision.Recognize(frame, 0, 'F');
+        if (mission.Exclamation is null || mission.ControllerAdvance)
+            throw new InvalidOperationException("手柄任务选项必须优先于对白推进。");
+        Cv2.Rectangle(frame, new Rect(1050, 470, 220, 200), new Scalar(62, 56, 53, 255), -1);
+        Place("icon_daily_reward", 1100, 565);
+        var service = vision.Recognize(frame, 0, 'F');
+        if (service.Options.All(row => row.Service != "daily") || service.ControllerAdvance)
+            throw new InvalidOperationException("手柄服务选项不得触发普通推进。");
+        Cv2.Rectangle(frame, new Rect(1050, 470, 220, 200), new Scalar(62, 56, 53, 255), -1);
+
+        Place("icon_option", 1110, 530);
+        Place("icon_option", 1110, 590);
+        Cv2.FillConvexPoly(frame, [new(1070, 584), new(1081, 595), new(1070, 606)],
+            new Scalar(250, 250, 250, 255));
+        var controllerReplies = vision.Recognize(frame, 0, 'F');
+        if (controllerReplies.Options.Count != 2 || controllerReplies.ControllerAdvance ||
+            controllerReplies.ControllerFocusY != controllerReplies.Options.Max(row => row.Y + row.Height / 2))
+            throw new InvalidOperationException("手柄回复未定位到当前焦点。");
+
+        // 焦点箭头缺失时检测白色边框，两个不同的焦点或只有一条亮边时都不能擅自确认。
+        var outline = new Scalar(245, 245, 245, 255);
+        Cv2.Rectangle(frame, new Rect(1090, 509, 390, 53), outline, 2);
+        if (vision.Recognize(frame, 0, 'F').ControllerFocusY is not null)
+            throw new InvalidOperationException("手柄回复出现冲突焦点时应等待。");
+        Cv2.Rectangle(frame, new Rect(1055, 575, 30, 38), new Scalar(62, 56, 53, 255), -1);
+        var outlined = vision.Recognize(frame, 0, 'F');
+        if (outlined.ControllerFocusY != 535 || outlined.Options.Count != 2)
+            throw new InvalidOperationException("手柄回复未识别第一条的高亮边框。");
+        Cv2.Rectangle(frame, new Rect(1080, 557, 420, 8), new Scalar(62, 56, 53, 255), -1);
+        if (vision.Recognize(frame, 0, 'F').ControllerFocusY is not null)
+            throw new InvalidOperationException("手柄回复误将单条分隔线当作焦点。");
+
+        // 缩小三点气泡时，同一条回复仍应只有一个 OCR 区域。
+        Cv2.Rectangle(frame, new Rect(1010, 440, 600, 260), new Scalar(62, 56, 53, 255), -1);
+        Cv2.Circle(frame, new Point(1160, 600), 16, Scalar.All(255), -1);
+        if (vision.Recognize(frame, 0, 'F').Options.Count != 0)
+            throw new InvalidOperationException("无三点的浅色轮廓不能视为回复。");
+        using var dots = Cv2.ImRead(Path.Combine(directory, "icon_option.png"), ImreadModes.Color);
+        using var smallDots = dots.Resize(default, 0.8, 0.8, InterpolationFlags.Area);
+        using var patch = new Mat(frame, new Rect(1149, 596, smallDots.Width, smallDots.Height));
+        Cv2.CvtColor(smallDots, patch, ColorConversionCodes.BGR2BGRA);
+        var scaled = vision.Recognize(frame, 0, 'F');
+        if (scaled.Options.Count != 1 || scaled.ControllerAdvance || scaled.ControllerFocusY is not null)
+            throw new InvalidOperationException("手柄缩小气泡应识别成一条未标记焦点的回复。");
+
+        // 姓名和字幕中的「德」「要」都有三个相邻空隙。模拟带上下笔画的字，不能挤掉同屏的真实缩放回复。
+        var ink = new Scalar(250, 250, 250, 255);
+        foreach (var (x, y, small) in new[] { (920, 757, true), (1350, 846, false) })
+        {
+            Cv2.Rectangle(frame, new Rect(x, y, 32, 3), ink, -1);
+            Cv2.Rectangle(frame, new Rect(x + 10, y, 4, 22), ink, -1);
+            Cv2.Rectangle(frame, new Rect(x + 19, y, 4, 22), ink, -1);
+            Cv2.Rectangle(frame, new Rect(x, y + 19, 32, 3), ink, -1);
+            // 第一个字用缩放模板模拟，第二个字覆盖小窗口下直接命中标准模板的情形。
+            if (small)
+            {
+                using var strokes = new Mat(frame, new Rect(x + 5, y + 6, smallDots.Width, smallDots.Height));
+                patch.CopyTo(strokes);
+            }
+            else
+                Place("icon_option", x + 2, y + 6);
+        }
+        Cv2.FillConvexPoly(frame, [new(1100, 589), new(1111, 600), new(1100, 611)], ink);
+        var mixed = vision.Recognize(frame, 0, 'F');
+        if (mixed.Options.Count != 1 || mixed.ControllerFocusY != 600)
+            throw new InvalidOperationException("姓名或字幕中的笔画干扰了手柄回复数量或焦点。");
+        Cv2.Rectangle(frame, new Rect(1080, 570, 120, 60), new Scalar(62, 56, 53, 255), -1);
+        Cv2.Rectangle(frame, new Rect(844, 1000, 40, 44), new Scalar(62, 56, 53, 255), -1);
+        var subtitle = vision.Recognize(frame, 0, 'F');
+        if (subtitle.Options.Count != 0 || !subtitle.ControllerAdvance)
+            throw new InvalidOperationException("普通对白中的相邻笔画不能挡住手柄推进。");
+
+        // 同高的左右邀约不能只比纵坐标。左方对勾代表历史，右方三角才是当前焦点。
+        var background = new Scalar(62, 56, 53, 255);
+        frame.SetTo(background);
+        Place("controller_hide", 270, 1000);
+        Place("controller_history", 113, 1000);
+        Place("hangout_selected", 575, 432);
+        Place("hangout_unselected", 1100, 430);
+        Place("hangout_unselected", 1100, 583);
+        var unfocused = vision.Recognize(frame, Checks.Hangout, 'F');
+        if (unfocused.Hangout.Count != 3 || unfocused.ControllerAdvance || unfocused.ControllerHangoutFocus is not null)
+            throw new InvalidOperationException("手柄邀约未识别三条分支，或误将历史勾选作为焦点。");
+        Cv2.FillConvexPoly(frame, [new(1070, 442), new(1080, 452), new(1070, 462)], Scalar.All(255));
+        var right = vision.Recognize(frame, Checks.Hangout, 'F');
+        if (right.ControllerHangoutFocus is not { X: > 1000, Y: < 500, Selected: false })
+            throw new InvalidOperationException("手柄邀约未识别右上方焦点。");
+        Cv2.FillConvexPoly(frame, [new(650, 442), new(640, 452), new(650, 462)], Scalar.All(255));
+        if (vision.Recognize(frame, Checks.Hangout, 'F').ControllerHangoutFocus != null)
+            throw new InvalidOperationException("邀约左右出现冲突焦点时应等待。");
+        Cv2.Rectangle(frame, new Rect(1060, 430, 35, 40), background, -1);
+        if (vision.Recognize(frame, Checks.Hangout, 'F').ControllerHangoutFocus is not { Selected: true })
+            throw new InvalidOperationException("手柄邀约未识别朝左的焦点箭头。");
+        Cv2.Rectangle(frame, new Rect(632, 430, 30, 40), background, -1);
+        Cv2.Rectangle(frame, new Rect(1152, 585, 200, 36), new Scalar(214, 181, 110, 255), -1);
+        if (vision.Recognize(frame, Checks.Hangout, 'F').ControllerHangoutFocus is not { Y: > 550 })
+            throw new InvalidOperationException("手柄邀约未识别右下分支的高亮光带。");
+
+        // 亮底会吞掉气泡轮廓。复用原版图标并检查历史勾选、当前焦点和空背景。
+        foreach (var shade in new[] { 210, 235, 250, 255 })
+        {
+            frame.SetTo(Scalar.All(shade));
+            Place("controller_hide", 270, 1000);
+            Place("controller_history", 113, 1000);
+            if (vision.Recognize(frame, Checks.Hangout, 'F').Hangout.Count != 0)
+                throw new InvalidOperationException("亮色空背景误识别出邀约分支。");
+            Place("hangout_selected", 575, 432);
+            Place("hangout_unselected", 1100, 430);
+            Place("hangout_unselected", 1100, 583);
+            Cv2.FillConvexPoly(frame, [new(1070, 442), new(1080, 452), new(1070, 462)], Scalar.All(255));
+            var bright = vision.Recognize(frame, Checks.Hangout, 'F');
+            if (bright.Hangout.Count != 3 || bright.Hangout.Count(row => row.Selected) != 1 ||
+                (shade < 255 ? bright.ControllerHangoutFocus is not { X: > 1000, Y: < 500, Selected: false }
+                             : bright.ControllerHangoutFocus is not null))
+                throw new InvalidOperationException($"手柄邀约在灰度 {shade} 时误判分支或焦点。");
+        }
+
+        // 黑底居中独白没有左下角操作栏。逐个补全标志，确保文字、按键或菱形缺失时都不会猜测推进。
+        frame.SetTo(Scalar.All(0));
+        Cv2.PutText(frame, "Story", new Point(775, 442), HersheyFonts.HersheySimplex, 2, Scalar.All(255), 4);
+        Place("controller_advance", 844, 985);
+        // 给灰度模板中的下三角补上金色，仅用于验证颜色门槛。
+        Cv2.FillConvexPoly(frame, [new(856, 1015), new(871, 1015), new(864, 1021)], new Scalar(10, 185, 252, 255));
+        if (vision.Recognize(frame, 0, 'F').ControllerTalk)
+            throw new InvalidOperationException("缺少继续提示时不能只凭黑屏和菱形判断手柄叙事。");
+        Cv2.Circle(frame, new Point(1540, 1007), 27, Scalar.All(65), -1);
+        Cv2.PutText(frame, "A", new Point(1531, 1017), HersheyFonts.HersheySimplex, 1, new Scalar(72, 200, 160, 255), 2);
+        if (vision.Recognize(frame, 0, 'F').ControllerTalk)
+            throw new InvalidOperationException("仅有手柄圆标时仍须等待操作文字。");
+        Cv2.PutText(frame, "Continue", new Point(1582, 1015), HersheyFonts.HersheySimplex, 0.8, Scalar.All(255), 2);
+        var narration = vision.Recognize(frame, Checks.Hangout, 'F');
+        if (!narration.Black || !narration.ControllerTalk || narration.ControllerContinue is not { X: > 1560 }
+            || narration.ControllerAdvance || narration.Options.Count != 0)
+            throw new InvalidOperationException("黑底叙事应只提供操作文字框，由系统 OCR 确认继续提示。");
+        Cv2.Rectangle(frame, new Rect(700, 320, 300, 170), Scalar.All(0), -1);
+        if (vision.Recognize(frame, 0, 'F').ControllerTalk)
+            throw new InvalidOperationException("黑底加载画面缺少正文时不应确认。");
+
+        Console.WriteLine("自动剧情缩放、凯瑟琳选项、邀约、手柄操作栏推进与选项保护、黑底叙事与双列邀约焦点检查通过。");
         return;
 
+        // 在任一布局中放置一枚随应用打包的界面模板。
         void Place(string name, int x, int y)
         {
             using var icon = Cv2.ImRead(Path.Combine(directory, name + ".png"), ImreadModes.Color);
@@ -149,6 +309,18 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
     {
         /// <summary>检测到对话界面。</summary>
         public bool Talk { get; set; }
+        /// <summary>识别到手柄布局的剧情操作提示。</summary>
+        public bool ControllerTalk { get; set; }
+        /// <summary>普通手柄对白的操作栏已出现且没有待选项，允许由状态机按配置推进。</summary>
+        public bool ControllerAdvance { get; set; }
+        /// <summary>黑底叙事右下角的操作文字区域，交给 Vision 复核「继续」后才允许推进。</summary>
+        public Box? ControllerContinue { get; set; }
+        /// <summary>回复列表中手柄焦点的纵坐标。</summary>
+        public int? ControllerFocusY { get; set; }
+        /// <summary>手柄当前高亮的邀约图标。左右选项可能同高，历史绿勾不能代表当前焦点。</summary>
+        public Box? ControllerHangoutFocus { get; set; }
+        /// <summary>手柄邀约的好感度栏已出现，允许核对右下角跳过文字。</summary>
+        public bool ControllerHangoutHearts { get; set; }
         /// <summary>检测到可以推进的部分黑屏。</summary>
         public bool Black { get; set; }
         /// <summary>检测到对话交互键。</summary>
@@ -193,6 +365,7 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         var w = frame.Width;
         var h = frame.Height;
         var scale = Math.Min(w / 1920d, 1);
+        var alternate = Math.Min(1, h / 1080d);
         var bounds = new Rect(0, 0, w, h);
         var result = new Result();
         var layoutScale = scale;
@@ -200,7 +373,6 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         try
         {
             var talkArea = new Rect(0, 0, w / 3, h / 8);
-            var alternate = Math.Min(1, h / 1080d);
             var dialog = Match("disabled_ui", talkArea, 0.8, scale);
             if (Math.Abs(alternate / scale - 1) > 0.035)
             {
@@ -212,6 +384,12 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                 }
             }
             result.Talk = dialog.Count > 0 || Find("stop_auto", new Rect(0, 0, w / 5, h / 8), threshold: 0.86) is not null;
+            if (!result.Talk && HasControllerDialogueControls())
+            {
+                result.Talk = true;
+                result.ControllerTalk = true;
+                layoutScale = alternate;
+            }
             if ((checks & (Checks.Daily | Checks.GoodsConfirm | Checks.GoodsDeliver)) != 0)
             {
                 var center = new Rect(w / 5, h / 4, w * 3 / 5, h * 3 / 4);
@@ -226,13 +404,28 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                 result.Repeat = ToBox(Find("re", new Rect(w / 2, h * 3 / 4, w / 3, h / 4)));
             if (result.Talk)
             {
-                var choiceArea = new Rect(w / 2, h / 12, w / 3, h - h / 12);
+                // 手柄底部有独立的操作栏，不把确认键和播放提示当作回复气泡。
+                var choiceArea = result.ControllerTalk
+                    ? new Rect(w / 2, h / 12, w * 36 / 100, h * 3 / 4)
+                    : new Rect(w / 2, h / 12, w / 3, h - h / 12);
                 result.Exclamation = ToBox(Find("icon_exclamation", choiceArea, atScale: layoutScale));
                 ReadOptions(choiceArea);
 
+                if (result.ControllerTalk)
+                {
+                    // 保留邀约和普通气泡的边界。关闭自动邀约时也不能把已识别的分支当成普通回复确认。
+                    result.ControllerHangoutHearts = HasHangoutHearts(gray, layoutScale);
+                    if (checks.HasFlag(Checks.Hangout) || result.ControllerHangoutHearts)
+                        ReadControllerHangout(gray, GetColor(), result, layoutScale);
+                    if (result.Hangout.Count == 0)
+                        result.ControllerFocusY = FindControllerReplyFocus();
+
+                    // 普通对白按操作栏判断。确认键也会提交选项，先排除所有回复与分支，再交给状态机处理延迟和语音。
+                    result.ControllerAdvance = result.Options.Count == 0 && result.Exclamation is null && result.Hangout.Count == 0;
+                    return result;
+                }
                 if (checks.HasFlag(Checks.Hangout))
                     ReadHangout();
-
                 if (result.Options.Count == 0 && result.Exclamation is null)
                 {
                     var interaction = new Rect(w / 2 + (int)(100 * layoutScale), h / 4, (int)(275 * layoutScale), h * 3 / 5);
@@ -273,6 +466,17 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
             Cv2.Resize(middle, sampled, new Size(160, 32), interpolation: InterpolationFlags.Nearest);
             var black = 1 - Cv2.CountNonZero(sampled) / (double)(sampled.Width * sampled.Height);
             result.Black = !result.Map && black is >= 0.5 and < 0.98999;
+
+            // 黑底独白没有左下角的播放记录和隐藏图标。独立复核文字、菱形和按键，不放宽普通黑屏点击条件。
+            if (!result.Talk && !result.Map && !result.Main && !result.GoodsScreen && !result.ClosePage
+                && !result.CharacterPopup && result.Triangle is null && result.Confirm is null && black >= 0.85
+                && FindNarrationPrompt() is { } prompt)
+            {
+                result.ControllerContinue = Box.From(prompt);
+                result.ControllerTalk = true;
+                result.Black = true;
+                // 不在此设置 ControllerAdvance，避免仅凭画面形状发送确认键。
+            }
             return result;
         }
         finally
@@ -327,11 +531,141 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
             return matches;
         }
 
+        // 黑底叙事须有屏幕中部白字、底部中央的金色菱形，以及同一行的手柄圆形按键与文字。
+        Rect? FindNarrationPrompt()
+        {
+            using var center = new Mat(gray, new Rect(w / 3, h / 5, w / 3, h * 3 / 5));
+            using var white = center.Threshold(210, 255, ThresholdTypes.Binary);
+            if (Cv2.CountNonZero(white) < 90 * alternate * alternate)
+                return null;
+
+            // 菱形会随动画浮动、变亮。只有在黑底和正文已确认时才允许更宽的模板匹配范围。
+            var bottom = new Rect(w * 47 / 100, h * 88 / 100, w * 6 / 100, h * 10 / 100);
+            foreach (var factor in new[] { 1.0, 0.88, 1.12 })
+            {
+                if (Find("controller_advance", bottom, threshold: 0.68, atScale: alternate * factor) is not { } diamond)
+                    continue;
+                if (Math.Abs(diamond.X + diamond.Width / 2 - w / 2) > 10 * alternate)
+                    continue;
+
+                using var icon = new Mat(frame, diamond);
+                using var gold = icon.InRange(new Scalar(0, 55, 110, 0), new Scalar(95, 225, 255, 255));
+                if (Cv2.CountNonZero(gold) < 12 * alternate * alternate)
+                    continue;
+                return FindContinueLabel(gray, diamond.Y + diamond.Height / 2, alternate);
+            }
+            return null;
+        }
+
+        // 用底部同一行的播放记录与隐藏界面共同判定手柄对白。
+        bool HasControllerDialogueControls()
+        {
+            var bottom = h * 9 / 10;
+            var eyeArea = new Rect(w / 10, bottom, w / 5, h - bottom);
+            foreach (var factor in new[] { 1.0, 0.88, 1.12 })
+            {
+                var size = alternate * factor;
+                // 亮色背景会降低半透明图标的相关性。收紧图标间距和纵向偏差，联合确认两个匹配。
+                if (Find("controller_hide", eyeArea, threshold: 0.70, atScale: size) is not { } eye)
+                    continue;
+
+                var left = Math.Max(0, eye.Left - (int)(178 * size));
+                var right = Math.Max(left, eye.Left - (int)(90 * size));
+                var top = Math.Max(bottom, eye.Top - eye.Height / 4);
+                var height = Math.Min(h - top, eye.Height * 3 / 2);
+                var history = new Rect(left, top, right - left, height);
+                if (Find("controller_history", history, threshold: 0.70, atScale: size) is not null)
+                    return true;
+            }
+
+            return false;
+        }
+
+        // 手柄光标可能在按钮外，或仅显示高亮边框。两种标记必须指向同一条回复。
+        int? FindControllerReplyFocus()
+        {
+            var rows = result.Options.Select(option => option.X == 0
+                ? option : option with { X = option.X - (int)(34 * layoutScale) }).ToList();
+            if (result.Exclamation is { } task && !rows.Any(row => Math.Abs(row.Y + row.Height / 2 - task.Y - task.Height / 2) < row.Height / 2))
+                rows.Add(task);
+
+            int? focus = null;
+            foreach (var row in rows)
+            {
+                var center = row.Y + row.Height / 2;
+                var left = Math.Max(0, row.X - (int)(130 * alternate));
+                var top = Math.Max(0, center - (int)(24 * alternate));
+                var area = new Rect(left, top, row.X - left, (int)(48 * alternate)) & bounds;
+                if (area.Width <= 0 || area.Height <= 0)
+                    continue;
+
+                using var slice = new Mat(GetColor(), area);
+                using var white = slice.InRange(new Scalar(188, 198, 205), new Scalar(255, 255, 255));
+                Cv2.FindContours(white, out Point[][] contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+                if (!contours.Any(contour => IsRightSelector(contour, alternate)) && !HasReplyOutline(row.X, center))
+                    continue;
+
+                if (focus is not null)
+                    return null;
+                focus = center;
+            }
+            return focus;
+        }
+
+        // 检查同一回复上、下两条细长亮边，要求它们相对文字中线对称，排除字幕和单条分隔线。
+        bool HasReplyOutline(int iconX, int center)
+        {
+            var radius = (int)(54 * alternate);
+            var area = new Rect(iconX, center - radius, (int)(290 * alternate), radius * 2) & bounds;
+            if (area.Width < 100 * alternate || area.Height < radius * 2)
+                return false;
+
+            using var slice = new Mat(gray, area);
+            using var edges = slice.Threshold(186, 255, ThresholdTypes.Binary);
+            using var line = Cv2.GetStructuringElement(MorphShapes.Rect, new Size((int)(90 * alternate), 1));
+            Cv2.MorphologyEx(edges, edges, MorphTypes.Open, line);
+            Cv2.FindContours(edges, out Point[][] lines, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+            var bands = lines.Select(Cv2.BoundingRect)
+                .Where(band => band.Height <= 6 * alternate && band.Left <= 65 * alternate)
+                .Select(band => band.Y + band.Height / 2 - radius).ToArray();
+            return bands.Any(upper => upper <= -20 * alternate &&
+                bands.Any(lower => lower >= 20 * alternate && Math.Abs(upper + lower) <= 6 * alternate));
+        }
+
         // 凯瑟琳的服务图标可能直接替换普通气泡，也可能和气泡出现在同一行。
         void ReadOptions(Rect area)
         {
             var rows = Match("icon_option", area, 0.82, layoutScale, limit: 8)
                 .Select(hit => (Icon: hit.Rect, Service: (string?)null)).ToList();
+            if (result.ControllerTalk)
+            {
+                // 手柄和键鼠气泡内三点的间距不同。只在浅色气泡内复核其他尺寸，并合并同一图标。
+                using var search = new Mat(gray, area);
+                using var white = search.Threshold(185, 255, ThresholdTypes.Binary);
+                Cv2.FindContours(white, out Point[][] parts, out _, RetrievalModes.List, ContourApproximationModes.ApproxSimple);
+                foreach (var part in parts)
+                {
+                    var box = Cv2.BoundingRect(part);
+                    if (box.Width < 20 * layoutScale || box.Width > 60 * layoutScale ||
+                        box.Height < 14 * layoutScale || box.Height > 54 * layoutScale ||
+                        box.Width < box.Height * 0.86 || box.Width > box.Height * 1.9)
+                        continue;
+
+                    var bubble = new Rect(area.X + box.X, area.Y + box.Y, box.Width, box.Height);
+                    if (rows.Any(row => (row.Icon & bubble).Width > 0 && (row.Icon & bubble).Height > 0))
+                    {
+                        // 低分辨率下笔画也可能直接命中标准模板。只复核被更大轮廓包围的三点，独立图标不变。
+                        rows.RemoveAll(row => bubble.Contains(row.Icon) && !HasBubbleFill(white, row.Icon, area));
+                        continue;
+                    }
+
+                    var match = new[] { 0.7, 0.8, 0.9, 1.1, 1.2, 1.3 }.SelectMany(factor =>
+                        Match("icon_option", bubble, 0.78, layoutScale * factor)).DefaultIfEmpty().MaxBy(hit => hit.Score);
+                    // 缩放匹配仅覆盖三点，汉字中的「罒」也可能高分命中。复核三点上下两条浅色气泡底纹。
+                    if (match.Score > 0 && HasBubbleFill(white, match.Rect, area))
+                        rows.Add((match.Rect, null));
+                }
+            }
             foreach (var (name, service) in new[] { ("icon_daily_reward", "daily"), ("icon_explore", "expedition") })
             {
                 if (Find(name, area, threshold: 0.88) is not { } icon)
@@ -398,6 +732,57 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
         }
     }
 
+    /// <summary>在已有的白色掩码内复核三点的上下留白，不限制回复位置，也不改变服务图标识别。</summary>
+    private static bool HasBubbleFill(Mat white, Rect dots, Rect search)
+    {
+        var x = dots.X - search.X;
+        var y = dots.Y - search.Y;
+        var thickness = Math.Max(2, dots.Height / 2);
+        if (y < thickness || y + dots.Height + thickness > white.Height)
+            return false;
+
+        // 每侧单独判断，允许圆角与抗锯齿损失少量像素，排除贯穿空隙的细笔画和单条横线。
+        using var above = new Mat(white, new Rect(x, y - thickness, dots.Width, thickness));
+        using var below = new Mat(white, new Rect(x, y + dots.Height, dots.Width, thickness));
+        var minimum = dots.Width * thickness * 0.70;
+        return Cv2.CountNonZero(above) >= minimum && Cv2.CountNonZero(below) >= minimum;
+    }
+
+    /// <summary>以圆形手柄按键为锚点截取右侧短提示，避开右下角的账号文字。</summary>
+    private static Rect? FindContinueLabel(Mat gray, int centerY, double scale)
+    {
+        var startY = Math.Max(0, centerY - (int)(44 * scale));
+        var endY = Math.Min(gray.Height, centerY + (int)(44 * scale));
+        var region = new Rect(gray.Width * 4 / 5, startY, gray.Width / 5, endY - startY);
+        using var strip = new Mat(gray, region);
+        using var lit = strip.Threshold(24, 255, ThresholdTypes.Binary);
+        Cv2.FindContours(lit, out Point[][] contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+        foreach (var contour in contours)
+        {
+            var key = Cv2.BoundingRect(contour);
+            if (key.Width < 40 * scale || key.Width > 68 * scale || Math.Abs(key.Width - key.Height) > 6 * scale ||
+                Math.Abs(region.Y + key.Y + key.Height / 2 - centerY) > 16 * scale ||
+                Cv2.ContourArea(contour) < key.Width * key.Height * 0.61)
+                continue;
+
+            // 按键内须有明亮的字母。文字范围只覆盖按键所在行，不接受空白或单独的圆标。
+            using var button = new Mat(strip, key);
+            using var glyph = button.Threshold(85, 255, ThresholdTypes.Binary);
+            if (Cv2.CountNonZero(glyph) < 20 * scale * scale)
+                continue;
+            var left = region.X + key.Right + (int)(3 * scale);
+            var width = Math.Min(gray.Width - left, (int)(175 * scale));
+            if (width < 42 * scale)
+                continue;
+            var label = new Rect(left, region.Y + key.Y, width, key.Height);
+            using var text = new Mat(gray, label);
+            using var letters = text.Threshold(175, 255, ThresholdTypes.Binary);
+            if (Cv2.CountNonZero(letters) >= 60 * scale * scale)
+                return label;
+        }
+        return null;
+    }
+
     /// <summary>缩放变化时保留少量模板，避免调整窗口尺寸导致缓存持续增长。</summary>
     private (Mat Image, Mat? Mask) GetTemplate(string name, double scale, bool color, bool masked)
     {
@@ -434,6 +819,22 @@ internal sealed class AutoStoryVision(string directory) : IDisposable
                 box.Width >= 100 * scale && box.Height >= 20 * scale && box.Width < color.Width / 3
                 && box.Height < color.Height / 4 && box.Y > color.Height / 8 && box.Bottom < color.Height * 5 / 6)
             .OrderBy(box => box.Y / 15).ThenBy(box => box.X).Take(4).Select(box => Box.From(box)).ToArray();
+    }
+
+    /// <summary>检验回复行左侧轮廓是否为朝右的三角焦点。</summary>
+    private static bool IsRightSelector(Point[] contour, double scale)
+    {
+        var box = Cv2.BoundingRect(contour);
+        if (box.Width < 5 * scale || box.Width > 25 * scale || box.Height < 9 * scale || box.Height > 38 * scale)
+            return false;
+
+        var corners = Cv2.ApproxPolyDP(contour, 0.08 * Cv2.ArcLength(contour, closed: true), closed: true);
+        if (corners.Length != 3)
+            return false;
+
+        var right = corners.MaxBy(point => point.X);
+        return Math.Abs(right.Y - (box.Top + box.Height / 2.0)) < box.Height * 0.23 &&
+            corners.Count(point => point.X <= box.Left + box.Width * 0.28) == 2;
     }
 
     /// <summary>识别弹出道具页底部的黄色和蓝色三角形。</summary>

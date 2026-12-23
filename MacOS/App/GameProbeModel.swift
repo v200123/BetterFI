@@ -25,6 +25,8 @@ final class GameProbeModel {
     /// 截图器后台检测到的游戏运行状态。
     enum GameAvailability: String {
         case notRunning
+        /// 当前构建尚未得到系统的录屏授权。
+        case screenAccessRequired
         case windowUnavailable
         case ready
     }
@@ -36,10 +38,34 @@ final class GameProbeModel {
     }
 
     let maps = MapWorkspace()
+    /// 由应用模型而非设置页持有，切换窗口后 AI 客户端仍能查询任务进度。
+    let externalAccess = ExternalAccessService()
+    /// 所有任务共用订阅设置，不依赖本机访问服务是否启用。
+    let notifications = NotificationService()
+    /// 七圣本机识别与 MCP 值守共用同一条有时限的求助通道。
+    let tcgRecovery = TcgRecoverySession()
+    /// MCP 逐步出牌独立于自动策略和求助通道，每个请求最多发一次键。
+    @ObservationIgnored private let tcgSteps = TcgStepSession()
+    /// 只有发键和随后的取帧占用独立任务槽，AI 思考期间不持有任务。
+    private var tcgStepRunning = false
+    /// 单独保护外部请求，同一时间只允许获取一张游戏画面。
+    @ObservationIgnored private var externalScreenshotPending = false
+    /// 在状态产生时过滤兑换码、其他应用标题等内容，任务结束后也不恢复原文。
+    @ObservationIgnored private var externalStatus: String?
     let storySettings = AutoStorySettings()
+    /// 礼物按钮、独立任务卡片和剪贴板提示共用同一份兑换状态。
+    let redemption = RedeemCodeSession()
     let storyAudio = AutoStoryAudio()
     let musicAlbumSettings = MusicAlbumSettings()
     let storyShortcuts = AutoStoryShortcuts()
+    /// 按键宏与截图器、自动剧情开关相互独立。
+    let keyMacros = KeyMacroStore()
+    /// 开发者截图开关、保存目录和当前会话的后台保存任务。
+    private(set) var debugScreenshots = DebugScreenshotSettings()
+    /// 关闭截图或切换捕获目标时丢弃未完成的识别结果。
+    @ObservationIgnored private let debugCapture = DebugScreenshotCapture()
+    /// 停止任务后不根据持久化开关自行重启，等待重新连接。
+    private var rewardCaptureRequested = false
     let quickTeleportSettings = QuickTeleportSettings()
     let mapMask = MapMaskModel()
     let skillCooldownSettings = SkillCooldownSettings()
@@ -47,13 +73,55 @@ final class GameProbeModel {
     @ObservationIgnored private lazy var skillCooldownOverlay = SkillCooldownOverlay(settings: skillCooldownSettings)
     @ObservationIgnored private var skillCooldownTrigger: SkillCooldownTrigger?
     @ObservationIgnored private lazy var mapMaskOverlay = MapMaskOverlay(model: mapMask)
+    /// 遮罩显示使用现有截图会话的窗口标识，不创建捕获流或申请额外权限。
+    private(set) var maskWindow = MaskWindowSettings()
+    /// 只管理剧情简介的显示，不影响自动剧情输入。
+    @ObservationIgnored private lazy var storySynopsis = StorySynopsisController(settings: storySettings)
+    /// 游戏左下角的状态和最近消息。
+    @ObservationIgnored private let statusOverlay = GameStatusOverlay()
+    /// 只保留本次连接中的短日志。
+    @ObservationIgnored private var statusLog = GameStatusLog()
+    /// 仅在存在合适的捕获目标时跟随窗口，不增加识别频率。
+    @ObservationIgnored private var statusOverlayTask: Task<Void, Never>?
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     private var storyRunRequested = false
     private var quickTeleportRunRequested = false
     private var mapMaskRunRequested = false
     private var skillCooldownRunRequested = false
-    private var autoEatRunRequested = false
-    private(set) var status = "正在检查连接…"
+    private var autoEatRunRequested = false {
+        didSet {
+            guard oldValue != autoEatRunRequested else { return }
+            notifications.post(autoEatRunRequested ? "autoeat.start" : "autoeat.end",
+                               autoEatRunRequested ? "自动吃药已开启" : "自动吃药已关闭")
+        }
+    }
+    /// 当前进程实际可用的两项权限，独立于游戏连接和任务状态。
+    private(set) var screenAccessGranted = false
+    /// 前台按键和鼠标事件需要的输入权限。
+    private(set) var inputAccessGranted = false
+    /// 主窗口与权限菜单共用的授权摘要。
+    var permissionStatus: String {
+        "屏幕录制\(screenAccessGranted ? "已授权" : "待授权") · 辅助功能\(inputAccessGranted ? "已授权" : "待授权")"
+    }
+    /// 尚无任务消息时显示授权摘要，切回应用刷新权限时保留原任务进度。
+    private var taskStatus: String?
+    /// 已有任务共用的状态读写入口。
+    private(set) var status: String {
+        get { taskStatus ?? permissionStatus }
+        set {
+            if taskStatus != newValue {
+                if redemption.running { externalStatus = "兑换任务状态已更新。" }
+                else if captureConnection?.window.isGame == false { externalStatus = "当前连接的是非游戏窗口。" }
+                else { externalStatus = Self.externalMessage(newValue) }
+                if let externalStatus { externalAccess.log(externalStatus, source: tcgRunning ? "TCG" : "BetterFI") }
+            }
+            if taskStatus != newValue, maskWindow[.enabled], maskWindow[.log],
+               captureConnection?.window.isGame != false, captureStarted || realtimeTask != nil || operation != nil {
+                statusLog.append(newValue)
+            }
+            taskStatus = newValue
+        }
+    }
     private(set) var frame: CGImage?
     private(set) var hasGame = false
     private static let captureStartWarningText = "请先启动原神或指定原神窗口！"
@@ -74,6 +142,8 @@ final class GameProbeModel {
     private(set) var pickOCREngine = PickOCREngine.automatic
     private static let pickOCREngineKey = "AutoPickOCREngine"
     private static let linkedStartEnabledKey = "LinkedStartGenshinEnabled"
+    /// 只在首页启动截图器时读取，单次进入和外部请求不写入此项。
+    private static let autoEnterGameKey = "AutoEnterGameEnabled"
     private static let autoPickEnabledKey = "AutoPickEnabled"
     private static let autoPickKeyKey = "AutoPickKey"
     static let autoPickKeys = ["F", "E", "G"]
@@ -93,14 +163,42 @@ final class GameProbeModel {
     var linkedStartEnabled = false {
         didSet { UserDefaults.standard.set(linkedStartEnabled, forKey: Self.linkedStartEnabledKey) }
     }
+    /// 首页“自动进入游戏”开关，首次使用默认关闭。
+    var autoEnterGameEnabled = false {
+        didSet { UserDefaults.standard.set(autoEnterGameEnabled, forKey: Self.autoEnterGameKey) }
+    }
+    /// 保留本次进门结果，方便外部客户端在独立任务结束后查询。
+    private(set) var gameEntryState = GameEntryState.idle
+    /// 任务结束后实时识别会更新全局状态，进门卡片仍显示最后一次的结果。
+    private(set) var gameEntryResult = ""
     /// 自动拾取开关持久化状态。与当前是否已取得前台运行槽分开保存。
     private(set) var autoPickEnabled = false
-    /// 当前用于提示识别和投递输入的拾取键。
+    /// 当前用于键鼠提示识别和投递输入的拾取键。
     private(set) var autoPickKey = "F"
+    /// 首页总开关独立于各任务的启停。旧版键位和单项偏好保留在原位置。
+    private(set) var controllerMode: ControllerModeSettings
+    /// 独立任务和录制期间保持输入方案不变，实时触发允许切换并丢弃旧帧。
+    var controllerModeLocked: Bool { operation != nil || maps.isRecording || tcgRunning || redemption.running }
+    /// 所有拾取入口共用实际生效的输入方式，包含单次识别与路线采集。
+    var controllerPickEnabled: Bool { controllerMode.pickEnabled }
+    /// 共用「仅键盘」或「键盘和鼠标」映射，启动时兼容旧版的七圣 Y 键偏好。
+    private(set) var controllerLayout = ControllerKeyboardLayout.selected()
+    /// 配置变化后，识别中的旧帧不能按另一套映射提交。
+    @ObservationIgnored private var controllerRevision: UInt64 = 0
+    /// 菜单栏和识别状态显示当前输入模式。
+    var pickPromptLabel: String {
+        controllerPickEnabled ? "手柄 X（键盘 \(PlayCoverGame.EmulatedControllerButton.west.key(for: controllerLayout).name)）" : autoPickKey
+    }
     private(set) var gameAvailability = GameAvailability.notRunning
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
     private(set) var musicMode: MusicAlbumTask.Mode?
+    /// 对局设置保存在本次应用会话中，切换页面或收起卡片后仍能停止同一场对局。
+    var tcgStrategy = TcgDuelTask.scripts.first { $0.lastPathComponent == "10.迪卢克凯亚砂糖.txt" }
+    /// 从等待游戏切入前台起，直到任务进程退出，七圣一直占用独立任务槽。
+    private(set) var tcgRunning = false
+    /// 单独保存七圣的最后一条状态，避免被恢复后的实时触发消息覆盖。
+    private(set) var tcgStatus = ""
     private(set) var interactionCount = 0
     private(set) var recognitionMilliseconds = 0
     /// 最近一次名称 OCR 耗时，命中同画面缓存时接近 0。
@@ -162,14 +260,14 @@ final class GameProbeModel {
     var isBusy: Bool { operation != nil || isAutoPicking }
     var canStartCapture: Bool { !captureStarted && operation == nil }
     var canStopTask: Bool { isBusy || maps.isRecording || hasRealtimeTriggers }
-    /// 实时触发可以暂停，只有其他独立任务或路线录制会阻止演奏启动。
+    /// 实时触发可以暂停，其他独立任务或路线录制会阻止演奏、七圣或自动进门。
     var musicStartBlockReason: String? {
         if maps.isRecording { return "请先停止路线录制。" }
         if operation != nil { return "请等待当前任务结束。" }
         return nil
     }
     var gameWindowIsForeground: Bool {
-        guard operation == nil, !maps.isRecording, realtimeTask != nil || captureStarted,
+        guard !gameEntryState.pausesRealtime, operation == nil, !maps.isRecording, realtimeTask != nil || captureStarted,
               captureConnection?.window.isGame != false,
               let app = realtimeApplication else { return false }
         return PlayCoverGame.isForeground(app)
@@ -201,12 +299,18 @@ final class GameProbeModel {
         autoEatRunRequested && autoEatSettings.enabled && captureConnection?.window.isGame != false
     }
 
+    /// 奖励采样只对主动连接的游戏生效，测试预览与手动连接的其他窗口不可用。
+    private var rewardCaptureActive: Bool {
+        rewardCaptureRequested && debugScreenshots.savesRewards && captureConnection?.window.isGame == true
+    }
+
     private var hasRealtimeTriggers: Bool {
-        isAutoPicking || storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive || autoEatActive
+        isAutoPicking || storyActive || quickTeleportActive || mapMaskActive || skillCooldownActive || autoEatActive || rewardCaptureActive
     }
 
     /// 启动时在后台预热 Vision 中文模型，避免第一次识别等待模型加载。
     init() {
+        controllerMode = ControllerModeSettings(story: storySettings[.controllerInput], redeem: redemption.controller)
         let savedInterval = UserDefaults.standard.integer(forKey: Self.triggerIntervalKey)
         if (1...Int(Int32.max)).contains(savedInterval) { triggerInterval = savedInterval }
         let savedPickFrameRate = UserDefaults.standard.integer(forKey: Self.pickFrameRateKey)
@@ -214,6 +318,13 @@ final class GameProbeModel {
         if let savedEngine = UserDefaults.standard.string(forKey: Self.pickOCREngineKey),
            let engine = PickOCREngine(rawValue: savedEngine) { pickOCREngine = engine }
         linkedStartEnabled = UserDefaults.standard.bool(forKey: Self.linkedStartEnabledKey)
+        autoEnterGameEnabled = UserDefaults.standard.bool(forKey: Self.autoEnterGameKey)
+        // 原位更新只恢复本次仍在运行的原神会话。普通启动不带进程号，也不持久化启动请求。
+        if let pid = ProcessInfo.processInfo.environment["BETTERFI_RESUME_STORY_PID"],
+           let game = PlayCoverGame.running, pid == String(game.processIdentifier),
+           storySettings.enabled(.enabled), CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess() {
+            storyRunRequested = true
+        }
         quickTeleportRunRequested = quickTeleportSettings.enabled
         mapMaskRunRequested = mapMask.enabled
         skillCooldownRunRequested = skillCooldownSettings.enabled
@@ -244,18 +355,44 @@ final class GameProbeModel {
             whitelistAllowedNames = settings.whitelistAllowedNames
         }
         Task { await itemNameRecognizer.warmUp() }
+        applyMaskVisibility()
         storyShortcuts.attach(to: self)
+        notifications.screenshot = { [weak self] in await self?.notificationScreenshot() }
         startGameAvailabilityMonitor()
+        externalAccess.onDisconnect = { [weak self] in
+            guard let self else { return }
+            tcgRecovery.disconnectMcp()
+            tcgSteps.reset()
+            if tcgStepRunning { operation?.cancel() }
+        }
+        externalAccess.attach(notify: { [weak self] in self?.showToast($0) }) { [weak self] request in
+            guard let self else { return ["error": "应用正在退出。"] }
+            return await self.handleExternalRequest(request)
+        }
     }
 
+    /// 只静默核对本进程权限，切回前台时不弹窗、不操作游戏。
     func refreshPermissions() {
-        hasGame = gameApplication != nil
-        let captureStatus = CGPreflightScreenCaptureAccess() ? "已授权" : "待授权"
-        let inputStatus = CGPreflightPostEventAccess() ? "已授权" : "待授权"
-        status = "屏幕录制\(captureStatus) · 辅助功能\(inputStatus)"
+        screenAccessGranted = CGPreflightScreenCaptureAccess()
+        inputAccessGranted = CGPreflightPostEventAccess()
+    }
+
+    /// 用户可从权限菜单直接申请录屏，不需要先选择游戏窗口。
+    func requestScreenPermission() {
+        do { try requireScreenAccess() }
+        catch { toast = Toast(message: error.localizedDescription) }
+    }
+
+    /// 只申请输入权限，不发送测试按键或改写任务状态。
+    func requestInputPermission() {
+        do { try requireInputAccess() }
+        catch { toast = Toast(message: error.localizedDescription) }
     }
 
     func cancel() {
+        tcgSteps.reset()
+        debugCapture.cancel()
+        rewardCaptureRequested = false
         operation?.cancel()
         realtimeTask?.cancel()
         storyRunRequested = false
@@ -279,6 +416,7 @@ final class GameProbeModel {
     var gameAvailabilityText: String {
         switch gameAvailability {
         case .notRunning: return "原神未启动"
+        case .screenAccessRequired: return "录屏权限未生效"
         case .windowUnavailable: return "等待可捕获窗口"
         case .ready: return "原神窗口正常"
         }
@@ -306,6 +444,12 @@ final class GameProbeModel {
 
     /// 设置页和快捷键共用同一配置与触发入口。
     func setStorySetting(_ key: AutoStorySettings.Key, value: String) {
+        if key == .controllerConfirm {
+            guard !tcgRunning, value == "A" || value == "B" else { return }
+        }
+        if (key == .controllerInput || key == .controllerConfirm), storySettings[key] != value {
+            controllerRevision &+= 1
+        }
         storySettings[key] = value
         if key == .enabled {
             storyRunRequested = value == "true"
@@ -327,6 +471,79 @@ final class GameProbeModel {
         if enabled, storyShortcuts.label(for: .quickTeleportHold) == "未设置" {
             presentMessage("请在「快捷键」设置快速传送的按住键。")
         }
+    }
+
+    /// 仅切换对应的调试功能，保留其他自动化和原有的快捷键绑定。
+    func setDebugScreenshot(_ option: DebugScreenshotSettings.Option, enabled: Bool) {
+        guard debugScreenshots[option] != enabled else { return }
+        debugScreenshots.set(option, enabled: enabled)
+        debugCapture.cancel()
+        guard option != .coverUID else { return }
+        rewardCaptureRequested = debugScreenshots.savesRewards && captureConnection?.window.isGame == true
+        if !hasRealtimeTriggers { realtimeTask?.cancel() }
+        if rewardCaptureRequested { resumeRealtimeIfReady() }
+    }
+
+    /// 快捷键使用原始窗口帧，不经过缩放的自动任务识别画面。
+    func saveDebugScreenshot() {
+        guard debugScreenshots.enabled, let connection = captureConnection else { return }
+        debugCapture.capture(window: connection.window, app: connection.app, settings: debugScreenshots) {
+            [weak self] message in self?.status = message
+        }
+    }
+
+    /// 选择实际存放 PNG 的目录，允许在面板内新建。取消不改变任何偏好。
+    func chooseDebugFolder(_ folder: DebugScreenshotFolder) {
+        let panel = NSOpenPanel()
+        panel.title = "选择\(folder.title)保存目录"
+        panel.message = "之后的\(folder.title)将直接保存在所选文件夹中，已有图片保留在原处。"
+        panel.prompt = "选择文件夹"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        let current = debugScreenshots.location(for: folder)
+        if FileManager.default.fileExists(atPath: current.path) { panel.directoryURL = current }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setDebugFolder(folder, directory: url)
+    }
+
+    /// 从下一次截图开始生效，不重启截图器，也不重置奖励页去重状态。
+    func setDebugFolder(_ folder: DebugScreenshotFolder, directory: URL?) {
+        do {
+            try debugScreenshots.setDirectory(directory, for: folder)
+            showToast(directory == nil ? "\(folder.title)已恢复默认目录。" : "\(folder.title)保存目录已更改。")
+        } catch {
+            showToast("无法设置\(folder.title)目录。\(error.localizedDescription)")
+        }
+    }
+
+    /// 打开与实际写入相同的目录，默认目录尚不存在时按需创建。
+    func openDebugFolder(_ folder: DebugScreenshotFolder) {
+        do {
+            let location = try folder.directory(custom: debugScreenshots.customDirectories[folder])
+            if !NSWorkspace.shared.open(location) { showToast("无法打开截图目录。") }
+        } catch { showToast(error.localizedDescription) }
+    }
+
+    /// 通用设置中的遮罩开关立即生效。独立任务及实时触发的配置不变。
+    func setMaskWindow(_ option: MaskWindowSettings.Option, enabled: Bool) {
+        guard maskWindow[option] != enabled else { return }
+        maskWindow.set(option, enabled: enabled)
+        if option == .enabled { applyMaskVisibility() }
+        if !maskWindow[.enabled] || !maskWindow[.log] {
+            statusLog = GameStatusLog()
+        } else if statusLog.lines.isEmpty, let taskStatus, captureStarted, captureConnection?.window.isGame == true {
+            statusLog.append(taskStatus)
+        }
+        syncStatusOverlay()
+    }
+
+    /// 显示许可在各浮层的绘制入口复核，避免关闭后被后台识别结果重新唤起。
+    private func applyMaskVisibility() {
+        mapMaskOverlay.allowsDisplay = maskWindow[.enabled]
+        skillCooldownOverlay.allowsDisplay = maskWindow[.enabled]
+        storySynopsis.allowsDisplay = maskWindow[.enabled]
     }
 
     func setMapMaskEnabled(_ enabled: Bool) {
@@ -368,6 +585,43 @@ final class GameProbeModel {
         if autoPickEnabled {
             Task { await recognizer.warmUp(pickKey: normalized) }
         }
+    }
+
+    /// 预览和实际发键使用原有的同一项偏好，七圣运行期间保持开局映射。
+    func setControllerLayout(_ layout: ControllerKeyboardLayout) {
+        guard !tcgRunning, !redemption.running, layout != controllerLayout else { return }
+        UserDefaults.standard.set(layout.rawValue, forKey: ControllerKeyboardLayout.storageKey)
+        controllerLayout = layout
+        controllerRevision &+= 1
+    }
+
+    /// 首次开启时只给全新用户选中手柄输入，不开启任何原本关闭的自动任务。
+    func setControllerModeEnabled(_ enabled: Bool) {
+        guard !controllerModeLocked, enabled != controllerMode.enabled else { return }
+        if enabled && controllerMode.needsInitialChoices {
+            storySettings[.controllerInput] = "true"
+            controllerMode.setPickPreferred(true)
+        }
+        controllerMode.setEnabled(enabled)
+        invalidateControllerFrames()
+    }
+
+    /// 设置页修改的是手柄模式下的偏好，首页切换不会覆盖它。
+    func setControllerPickEnabled(_ enabled: Bool) {
+        guard controllerMode.pickPreferred != enabled else { return }
+        controllerMode.setPickPreferred(enabled)
+        invalidateControllerFrames()
+    }
+
+    /// 切换时使正在等待的旧模式画面和名称失效，防止错发交互键。
+    private func invalidateControllerFrames() {
+        controllerRevision &+= 1
+        pickFrameRateRevision &+= 1
+        pickNameBackgroundTask?.cancel()
+        pickNameObservation = nil
+        pickNameFallback = .init()
+        pickTransitionSince = nil
+        lastPickScroll = nil
     }
 
     /// 保存可用的轮询间隔，保留自动拾取成功后的专用延时。
@@ -498,12 +752,73 @@ final class GameProbeModel {
             for application in applications.sorted(by: {
                 $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
             }) where application.pathExtension.lowercased() == "app" {
-                guard let bundleIdentifier = Bundle(url: application)?.bundleIdentifier,
-                      PlayCoverGame.gameBundleIDs.contains(bundleIdentifier) else { continue }
+                guard PlayCoverGame.gameIdentifier(at: application) != nil else { continue }
                 return application.path
             }
         }
         return nil
+    }
+
+    /// 首页手柄模式关闭时只接受原有键鼠指令。
+    var keyMacroLayout: ControllerKeyboardLayout? { controllerMode.enabled ? controllerLayout : nil }
+
+    /// 原有快捷键未匹配时才检查按键宏。与七圣等独立任务共用任务槽，先等待实时发键结束。
+    func triggerKeyMacro(_ shortcut: GameShortcut) {
+        let macro: KeyMacro
+        switch keyMacros.request(for: shortcut) {
+        case .ignore: return
+        case .stop: stopKeyMacro(); return
+        case let .start(item): macro = item
+        }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else { return }
+        guard operation == nil, !maps.isRecording else {
+            keyMacros.message = "其他任务或路线录制正在运行，未启动「\(macro.title)」。"
+            return
+        }
+        if let captureConnection, captureConnection.app.processIdentifier != app.processIdentifier {
+            keyMacros.message = "已连接其他窗口，请先停止截图器或连接当前原神。"
+            return
+        }
+        let layout = keyMacroLayout
+        let actions: [KeyMacroAction]
+        do { actions = try macro.actions(layout: layout) }
+        catch {
+            keyMacros.message = "\(macro.title)　\(error.localizedDescription)"
+            return
+        }
+        keyMacros.active = macro
+        keyMacros.message = "正在执行「\(macro.title)」"
+        run(in: app, allowWhilePicking: true, onFinish: {
+            if Task.isCancelled { self.keyMacros.message = "已停止「\(macro.title)」。" }
+            self.keyMacros.active = nil
+        }) { app in
+            self.status = self.keyMacros.message
+            do {
+                try await KeyMacroExecutor.run(actions, in: app, repeating: macro.mode != .once) {
+                    self.keyMacroLayout == layout && self.keyMacros.canContinue(macro)
+                }
+                self.keyMacros.message = "已完成「\(macro.title)」。"
+                self.status = self.keyMacros.message
+            } catch is CancellationError {
+                self.keyMacros.message = "已停止「\(macro.title)」。"
+                throw CancellationError()
+            } catch {
+                self.keyMacros.message = "\(macro.title)　\(error.localizedDescription)"
+                throw error
+            }
+        }
+    }
+
+    /// 只取消宏占用的槽位，保留已经开启的实时任务及其设置。
+    func stopKeyMacro() {
+        guard keyMacros.active != nil else { return }
+        operation?.cancel()
+    }
+
+    /// 物理松键立即结束按住循环，单次和切换模式不受影响。
+    func releaseKeyMacro(code: UInt16, mouse: Bool) {
+        if keyMacros.stopsOnRelease(code: code, mouse: mouse) { stopKeyMacro() }
     }
 
     /// 单曲与专辑临时接管实时触发的窗口，演奏结束后恢复实时触发。
@@ -538,9 +853,123 @@ final class GameProbeModel {
         operation?.cancel()
     }
 
+    /// 七圣和演奏复用同一个任务槽，先暂停实时触发，等子进程退出后再恢复。
+    func startTcg(supportCards: Bool) {
+        guard controllerMode.enabled else {
+            showToast("七圣自动对局需要在首页开启手柄模式。")
+            return
+        }
+        guard musicStartBlockReason == nil else { return }
+        guard captureConnection?.window.isGame != false else {
+            showToast("请在截图器中选择原神窗口，再启动七圣召唤。")
+            return
+        }
+        guard let app = gameApplication else {
+            showToast("请先在 PlayCover 中打开原神并进入七圣召唤对局。")
+            return
+        }
+        let strategy = tcgStrategy
+        dismissToast()
+        // 等待实时任务释放前台时也属于本局，让刚启动任务的 AI 能立即开始等待。
+        tcgRunning = true
+        run(in: app, allowWhilePicking: true, onFinish: {
+            self.tcgRecovery.finish()
+            self.tcgRunning = false
+        }) { app in
+            guard self.controllerMode.enabled else { return }
+            // 等待实时任务结束后再锁定手柄配置，避免等待期间的修改与本局使用的映射不同。
+            let confirm = self.storySettings.controllerConfirm.rawValue
+            let layout = self.controllerLayout
+            do {
+                // 手动启动时由 BetterFI 依次申请权限，不为子进程请求新的授权。
+                try self.requireScreenAccess()
+                try self.requireInputAccess()
+                self.tcgStatus = "正在切换到原神。若未自动切换，请在 10 秒内切回游戏。"
+                try await self.prepareInput(in: app)
+                try Task.checkCancellation()
+                guard PlayCoverGame.isForeground(app) else { throw PlayCoverGame.failure("原神已失焦。") }
+                self.notifications.observeDuel("initialHand")
+                try await TcgDuelTask.run(strategy: strategy, confirm: confirm, layout: layout,
+                                          supportCards: supportCards, recovery: self.tcgRecovery) { message in
+                    self.tcgStatus = message
+                    self.status = message
+                }
+                let victory = self.tcgStatus.contains("对局胜利")
+                self.notifications.finishDuel(victory ? "七圣召唤对局胜利" : "七圣召唤自动任务已停止，未确认胜负", success: victory)
+            } catch is CancellationError {
+                self.notifications.finishDuel("七圣召唤自动任务已取消", success: false)
+                self.tcgStatus = "七圣召唤已停止。"
+                self.status = self.tcgStatus
+            } catch {
+                self.notifications.finishDuel("七圣召唤自动任务异常结束", success: false)
+                self.notifications.post("task.error", "七圣召唤任务出错，请查看 BetterFI。", success: false)
+                self.tcgStatus = error.localizedDescription
+                self.showToast(self.tcgStatus)
+            }
+        }
+    }
+
+    /// 旧版用户无需再次配置控制器，手动调整后与原开关独立。
+    var redeemUsesController: Bool {
+        controllerMode.redeemEnabled(preference: redemption.controller, story: storySettings.enabled(.controllerInput))
+    }
+
+    /// 与其他独立任务串行，等待实时触发停止后再捕获原神窗口。
+    func startRedemption(checkOnly: Bool) {
+        let state = redemption
+        if let reason = musicStartBlockReason { state.progress = reason; return }
+        let codes = RedeemCodeParser.parse(state.text)
+        guard checkOnly || !codes.isEmpty else { state.progress = "请先输入兑换码。"; return }
+        guard captureConnection?.window.isGame != false, let app = gameApplication else {
+            state.progress = "请在 PlayCover 打开原神并确认截图器选中原神窗口。"
+            return
+        }
+        let windowID = preferredGameWindowID
+        if !checkOnly { state.text = codes.joined(separator: "\n") }
+        // 等待实时任务退出期间也允许关闭窗口取消兑换。
+        state.running = true
+        state.progress = "正在准备兑换任务…"
+        run(in: app, allowWhilePicking: true, onFinish: { state.running = false }) { app in
+            do {
+                try self.requireScreenAccess()
+                if !checkOnly { try self.requireInputAccess() }
+                state.progress = "正在切换到原神，若未自动切换，请在 10 秒内切回游戏。"
+                try await self.prepareInput(in: app)
+                try Task.checkCancellation()
+                try await RedeemCodeTask.run(in: app, windowID: windowID, codes: codes,
+                                             controller: self.redeemUsesController,
+                                             menuEntry: state.menuEntry,
+                                             checkOnly: checkOnly) { message in
+                    state.progress = message
+                    self.status = message
+                }
+            } catch {
+                state.progress = error is CancellationError ? "已停止兑换任务。" : error.localizedDescription
+                self.status = state.progress
+            }
+        }
+    }
+
+    /// 只停止当前的兑换任务，保留自动剧情和拾取的配置。
+    func stopRedemption() {
+        guard redemption.running else { return }
+        redemption.progress = "已停止兑换任务。"
+        operation?.cancel()
+    }
+
+    /// 只取消七圣任务，不清除用户已开启的剧情、拾取等实时触发请求。
+    func stopTcg() {
+        guard tcgRunning else { return }
+        tcgRecovery.finish()
+        tcgStatus = "正在停止七圣召唤…"
+        operation?.cancel()
+    }
+
     /// 实时触发共用一条窗口流，地图传送和剧情可以独占当前画面。
     private func startRealtime(in app: NSRunningApplication) {
-        let story = AutoStoryTrigger(settings: storySettings, audio: storyAudio)
+        // 启动时恢复的任务和手动切换的触发器都可能走到这里。未授权时保留运行请求，等待截图器授权。
+        guard CGPreflightScreenCaptureAccess() else { return }
+        let story = AutoStoryTrigger(settings: storySettings, audio: storyAudio, synopsis: storySynopsis)
         let quickTeleport = QuickTeleportTrigger(settings: quickTeleportSettings)
         let mapMaskTrigger = MapMaskTrigger(model: mapMask, overlay: mapMaskOverlay)
         let skillCooldown = SkillCooldownTrigger(settings: skillCooldownSettings, overlay: skillCooldownOverlay)
@@ -551,7 +980,6 @@ final class GameProbeModel {
         interactionCount = 0
         realtimeTask = Task {
             do {
-                try requireScreenAccess()
                 if isAutoPicking || storyActive || quickTeleportActive || autoEatActive { try requireInputAccess() }
                 try await runRealtime(in: app, story: story, quickTeleport: quickTeleport,
                                       mapMask: mapMaskTrigger, skillCooldown: skillCooldown, autoEat: autoEat)
@@ -565,6 +993,7 @@ final class GameProbeModel {
                     mapMaskRunRequested = false
                     skillCooldownRunRequested = false
                     autoEatRunRequested = false
+                    rewardCaptureRequested = false
                 }
             }
             await story.close()
@@ -630,29 +1059,37 @@ final class GameProbeModel {
             let runMapMask = mapMaskActive
             let runSkillCooldown = skillCooldownActive
             let runAutoEat = autoEatActive
+            let runRewards = rewardCaptureActive
             let picking = isAutoPicking
             let pickKey = autoPickKey
+            let controllerPick = controllerPickEnabled
+            // 与当前截图流使用同一个输入版本。切换后 isCurrent 会丢弃旧帧并重置剧情状态。
+            story.controllerModeEnabled = controllerMode.enabled
+            let inputRevision = controllerRevision
             if (picking || runStory || runTeleport || runAutoEat), !CGPreflightPostEventAccess() { try requireInputAccess() }
             let isCurrent: @MainActor () -> Bool = {
                 !Task.isCancelled && PlayCoverGame.isForeground(app) && self.preferredGameWindowID == preferredID
-                    && self.autoPickKey == pickKey && self.storyActive == runStory
+                    && self.autoPickKey == pickKey && self.controllerRevision == inputRevision
+                    && self.storyActive == runStory
                     && self.isAutoPicking == picking && self.quickTeleportActive == runTeleport
                     && self.mapMaskActive == runMapMask && self.skillCooldownActive == runSkillCooldown
-                    && self.autoEatActive == runAutoEat
+                    && self.autoEatActive == runAutoEat && self.rewardCaptureActive == runRewards
                     && self.hasRealtimeTriggers && self.operation == nil && !self.maps.isRecording
             }
             do {
                 let cached = cachedGameCaptureSource(in: app)
                 let previousID = preferredID ?? cached?.windowID
-                let trackSize = runStory || runTeleport || runMapMask || runSkillCooldown || runAutoEat
+                // 手柄拾取依赖 X 与同行名称的相对位置，切换全屏或缩放时也要重新取帧。
+                let trackController = picking && controllerPick
+                let trackSize = runStory || runTeleport || runMapMask || runSkillCooldown || runAutoEat || runRewards || trackController
                 let sizeBeforeLookup = trackSize ? previousID.flatMap {
                     PlayCoverGame.windowSize($0, processID: app.processIdentifier)
                 } : nil
                 let source: PlayCoverGame.WindowSource?
-                if runStory {
+                if runStory || runRewards {
                     // 台前调度的缩略窗会沿用同一个窗口 ID。每次回到前台都重新读取尺寸。
                     source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredID)
-                } else if runTeleport || runMapMask || runSkillCooldown {
+                } else if runTeleport || runMapMask || runSkillCooldown || trackController {
                     source = try await refreshGameCaptureSource(in: app)
                 } else if let cached {
                     source = cached
@@ -716,10 +1153,19 @@ final class GameProbeModel {
                     }
                 }
 
+                // 每次重新获取游戏窗口都重新确认物品，防止复用失焦前的提示。
+                var controllerTracker = ControllerPickTracker()
                 func consume(_ image: CGImage, capturedAt: ContinuousClock.Instant,
                              at displayedAt: ContinuousClock.Instant, maxAge: Duration,
                              pixels: PickFramePixels? = nil,
                              canConsume: @escaping @MainActor () -> Bool) async throws {
+                    // 只在用户明确启用时观察当前游戏。奖励识别不延迟本帧的按键决策。
+                    if runRewards, source.target.isGame, source.windowID == preferredID {
+                        debugCapture.inspect(image, directory: debugScreenshots.customDirectories[.reward],
+                                             valid: { isCurrent() && sourceIsCurrent() }) {
+                            [weak self] message in self?.status = message
+                        }
+                    }
                     if let teleportGame {
                         do {
                             let inMap = try await quickTeleport.process(image, displayedAt: displayedAt, maxAge: maxAge,
@@ -768,7 +1214,7 @@ final class GameProbeModel {
                         canConsume() && self.isAutoPicking && self.pickOCREngine == ocrEngine
                     }
                     let prepared: PickFrameRecognition?
-                    if runStory && shouldReadPick && teleportGame == nil && story.canPreparePickConcurrently {
+                    if !controllerPick && runStory && shouldReadPick && teleportGame == nil && story.canPreparePickConcurrently {
                         // 同帧只并行做识别。名单判断和输入必须等剧情确认让出画面。
                         async let earlyPick = prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
                                                                    maxAge: pickMaxAge, lastInput: previousInput,
@@ -782,9 +1228,43 @@ final class GameProbeModel {
                     } else {
                         if runStory, try await storyOwnsFrame() {
                             pickNameFallback = .init()
+                            controllerTracker = ControllerPickTracker()
                             return
                         }
-                        prepared = shouldReadPick ? try await prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
+                        // 手柄图标走彩色识别。没有目标时不回退 F 键，也不对游戏发送鼠标滚轮。
+                        if controllerPick, shouldReadPick, PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? ""),
+                           controllerTracker.shouldCheck(at: capturedAt, lastInput: previousInput) {
+                            let candidate = try await controllerCandidate(in: image)
+                            guard canPick() else { return }
+                            let fresh = ContinuousClock.now - displayedAt <= min(pickMaxAge, .milliseconds(200))
+                            let action = controllerTracker.action(for: candidate, at: capturedAt, fresh: fresh)
+                            if let candidate, action == .press || action == .retry {
+                                guard sourceIsCurrent() else { return }
+                                let retry = action == .retry
+                                guard let key = try await PlayCoverGame.tapControllerPick(in: app, layout: controllerLayout, retry: retry) else {
+                                    status = "手柄拾取：等待松开拾取键或组合键。"
+                                    return
+                                }
+                                let released = ContinuousClock.now
+                                controllerTracker.didSend(candidate, retry: retry, released: released)
+                                lastInput = released
+                                lastPickedCapture = capturedAt
+                                interactionCount += 1
+                                status = "「\(candidate.name)」\(retry ? "重试" : "已发")键盘 \(key)（手柄 X）"
+                                Self.pickLogger.notice("手柄 X 已发键盘 \(key, privacy: .public)，重试 \(retry)，帧到松键 \(Self.milliseconds(released - displayedAt)) ms")
+                                return
+                            }
+                            if !fresh {
+                                status = "手柄拾取：画面已过期，等待新帧。"
+                            } else if action == .unchanged {
+                                status = "\(pickPromptLabel) 提示仍在，已放慢重试。"
+                            } else if candidate == nil {
+                                status = lastPickDecision
+                            } else if !controllerTracker.awaitingResponse {
+                                status = "手柄拾取：等待新画面复核。"
+                            }
+                        }
+                        prepared = shouldReadPick && !controllerPick ? try await prepareAutoPickFrame(image, pixels: pixels, displayedAt: displayedAt,
                             maxAge: pickMaxAge, lastInput: previousInput, pickKey: pickKey,
                             ocrEngine: ocrEngine, isCurrent: canPick) : nil
                     }
@@ -804,6 +1284,7 @@ final class GameProbeModel {
                                                       eatInterval: .milliseconds(self.autoEatSettings[.eat]),
                                                       isCurrent: { canConsume() && self.autoEatActive && sourceIsCurrent() }) {
                                 try await PlayCoverGame.tap(kVK_ANSI_Z, in: app, holdDuration: .milliseconds(30))
+                                self.notifications.post("autoeat.info", "自动吃药已发送便携营养袋按键")
                             }
                         } catch {
                             try Task.checkCancellation()
@@ -822,7 +1303,8 @@ final class GameProbeModel {
                         if runMapMask { mapMask.reset(captureChanged: true) }
                     }
                     let frameRateRevision = pickFrameRateRevision
-                    let framesPerSecond = Int32(picking ? pickFrameRate : (runSkillCooldown ? 30 : 20))
+                    let rewardsOnly = runRewards && !picking && !runStory && !runTeleport && !runMapMask && !runSkillCooldown && !runAutoEat
+                    let framesPerSecond = Int32(rewardsOnly ? 2 : picking ? pickFrameRate : (runSkillCooldown ? 30 : 20))
                     // 单独结束旧捕获流，让窗口、识别进程和各触发器的状态留在本轮。
                     let isCaptureCurrent: @MainActor () -> Bool = {
                         isCurrent() && (!picking || self.pickFrameRateRevision == frameRateRevision)
@@ -853,7 +1335,7 @@ final class GameProbeModel {
                             let previous = lastInput
                             try await consume(image, capturedAt: started, at: started, maxAge: .milliseconds(750),
                                               canConsume: canUseScreenshot)
-                            let remaining = previous == lastInput ? .milliseconds(triggerInterval) - (ContinuousClock.now - started)
+                            let remaining = previous == lastInput ? .milliseconds(rewardsOnly ? 800 : triggerInterval) - (ContinuousClock.now - started)
                                 : .milliseconds(10)
                             let wait = min(remaining, deadline - ContinuousClock.now)
                             if wait > .zero { try await Task.sleep(for: wait) }
@@ -1045,8 +1527,72 @@ final class GameProbeModel {
         }
     }
 
+    /// 只允许挂接原神，手动选择其他程序做截图测试时绝不覆盖其窗口。
+    private var statusOverlayTarget: PlayCoverGame.WindowTarget? {
+        guard gameAvailability == .ready, let source = gameCaptureSource?.window,
+              maskWindow.shouldTrack(gameWindow: source.target.isGame && captureConnection?.window.isGame != false,
+                                     connected: captureStarted,
+                                     running: (realtimeTask?.isCancelled == false && hasRealtimeTriggers)
+                                         || operation != nil || maps.isRecording) else { return nil }
+        return source.target
+    }
+
+    /// 根据实际运行中的任务生成一行摘要，避免把已设置但尚未启动的功能标为运行中。
+    private var maskStatusTitle: String {
+        var items: [String] = []
+        if tcgRunning { items.append("七圣召唤") }
+        else if redemption.running { items.append("兑换码") }
+        else if musicMode != nil { items.append("千音雅集") }
+        else if let macro = keyMacros.active { items.append("按键宏 · \(macro.title)") }
+        else if maps.isRecording { items.append("路线录制") }
+        else if operation != nil { items.append("任务执行中") }
+        else if realtimeTask?.isCancelled == false {
+            if isAutoPicking { items.append("拾取发键 \(interactionCount) 次") }
+            if storyActive { items.append(storySettings.enabled(.hangout) ? "剧情与邀约" : "剧情") }
+            if quickTeleportActive { items.append("传送") }
+            if mapMaskActive { items.append("地图") }
+            if skillCooldownActive { items.append("冷却") }
+            if autoEatActive { items.append("吃药") }
+            if rewardCaptureActive { items.append("奖励截图") }
+        }
+        return "BetterFI  ·  " + (items.isEmpty ? "截图器已连接" : items.joined(separator: "  ·  "))
+    }
+
+    /// 无实时触发时也显示截图器状态。切出游戏、最小化或切换空间时及时收起。
+    private func syncStatusOverlay() {
+        guard statusOverlayTarget != nil else {
+            statusOverlayTask?.cancel()
+            statusOverlayTask = nil
+            statusOverlay.hide()
+            return
+        }
+        refreshStatusOverlay()
+        guard statusOverlayTask == nil else { return }
+        statusOverlayTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self else { return }
+                self.refreshStatusOverlay()
+            }
+        }
+    }
+
+    /// 使用最新的屏幕坐标，核对窗口所有者与前台进程，禁止沿用旧窗口的位置。
+    private func refreshStatusOverlay() {
+        guard let target = statusOverlayTarget,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processID,
+              let bounds = PlayCoverGame.windowBounds(target.id, processID: target.processID, requireOnscreen: true) else {
+            statusOverlay.hide()
+            return
+        }
+        statusOverlay.render(status: maskWindow[.status] ? maskStatusTitle : nil,
+                             logs: maskWindow[.log] ? statusLog.lines : [], bounds: bounds)
+    }
+
     private func refreshGameAvailability() async {
+        defer { syncStatusOverlay() }
         guard let app = realtimeApplication else {
+            statusLog = GameStatusLog()
             hasGame = false
             gameAvailability = .notRunning
             gameCaptureSource = nil
@@ -1055,6 +1601,14 @@ final class GameProbeModel {
         }
         hasGame = true
         updateStoryAudio()
+        // ScreenCaptureKit 枚举窗口也会请求录屏权限。后台轮询只做静默预检，避免每 750 ms 再次弹窗。
+        guard CGPreflightScreenCaptureAccess() else {
+            gameAvailability = .screenAccessRequired
+            gameCaptureSource = nil
+            if isAutoPicking { autoPickRestorePending = true }
+            realtimeTask?.cancel()
+            return
+        }
         if realtimeTask != nil, cachedGameCaptureSource(in: app) != nil {
             gameAvailability = .ready
         } else {
@@ -1070,14 +1624,14 @@ final class GameProbeModel {
     }
 
     private func resumeRealtimeIfReady() {
-        guard operation == nil, !maps.isRecording, let app = realtimeApplication else { return }
+        guard !gameEntryState.pausesRealtime, operation == nil, !maps.isRecording, let app = realtimeApplication else { return }
         let wantsPick = autoPickEnabled && autoPickRestorePending && gameAvailability == .ready
         let wantsTeleport = quickTeleportActive && gameAvailability == .ready
         let wantsMapMask = mapMaskActive && gameAvailability == .ready
         let wantsSkillCooldown = skillCooldownActive && gameAvailability == .ready
         let wantsAutoEat = autoEatActive && gameAvailability == .ready
         guard storyActive || wantsPick || wantsTeleport || wantsMapMask || wantsSkillCooldown
-                || wantsAutoEat else { return }
+                || wantsAutoEat || (rewardCaptureActive && gameAvailability == .ready) else { return }
         if let realtimeTask {
             if wantsPick, !realtimeTask.isCancelled {
                 isAutoPicking = true
@@ -1090,8 +1644,15 @@ final class GameProbeModel {
 
     /// 诊断独立取音。正常语音等待只在剧情触发已启用时采样。
     private func updateStoryAudio() {
+        // macOS 14.0–14.1 的取音回退路径也需要通过 ScreenCaptureKit 枚举应用。
+        if #unavailable(macOS 14.2) {
+            guard CGPreflightScreenCaptureAccess() else {
+                storyAudio.stop()
+                return
+            }
+        }
         let diagnostics = storySettings.enabled(.diagnostics)
-        let waiting = storyActive && operation == nil && storySettings.enabled(.waitForVoice)
+        let waiting = storyActive && !gameEntryState.pausesRealtime && operation == nil && storySettings.enabled(.waitForVoice)
             && storySettings.duration(.voiceTimeout) > .zero
         let processID = diagnostics || waiting ? realtimeApplication?.processIdentifier : nil
         storyAudio.reconcile(processID: processID, diagnostics: diagnostics)
@@ -1100,6 +1661,11 @@ final class GameProbeModel {
     /// 自动查找并连接原神主窗口。
     func startCapture() {
         guard canStartCapture else { return }
+        if autoEnterGameEnabled {
+            if let reason = startGameEntry(fromCapture: true) { showToast(reason) }
+            return
+        }
+        dismissToast()
         if let app = PlayCoverGame.running {
             connectCapture(in: app)
             return
@@ -1129,27 +1695,96 @@ final class GameProbeModel {
 
     /// 启动所选应用后等待进程和可捕获窗口，再完成截图器连接。
     private func launchGenshinAndStartCapture(at applicationURL: URL) {
-        guard operation == nil else { return }
+        runExclusive {
+            let app = try await self.launchGenshin(at: applicationURL)
+            try self.requireScreenAccess()
+            let source = try await self.waitForCaptureWindow(processID: app.processIdentifier)
+            try await self.connectCapture(to: source, app: app)
+        }
+    }
+
+    /// 只对本次联动启动的新进程应用窗口偏好，已有游戏会话保持原样。
+    private func launchGenshin(at applicationURL: URL) async throws -> NSRunningApplication {
         hasGame = false
         status = "正在启动原神…"
-        operation = Task {
-            do {
-                try await PlayCoverGame.launch(at: applicationURL)
-                let app = try await PlayCoverGame.waitForRunning()
-                self.hasGame = true
-                self.status = "原神已启动，正在等待游戏窗口…"
-                try self.requireScreenAccess()
-                let source = try await self.waitForCaptureWindow(processID: app.processIdentifier)
-                try await self.connectCapture(to: source, app: app)
-            } catch is CancellationError {
-                status = "操作已取消。"
-            } catch {
-                status = error.localizedDescription
+        let app = try await PlayCoverGame.launch(at: applicationURL)
+        let notice = await GameLaunchSettings.apply(to: app)
+        try Task.checkCancellation()
+        if let notice { showToast(notice) }
+        hasGame = true
+        status = "原神已启动，正在等待游戏窗口…"
+        return app
+    }
+
+    /// 首页的单次执行按钮不改变“同时启动原神”和“自动进入游戏”偏好。
+    func enterGameNow() {
+        if let reason = startGameEntry() { showToast(reason) }
+    }
+
+    /// 只取消进门任务，不退出原神或改变用户的实时功能偏好。
+    func stopGameEntry() {
+        if gameEntryState.active { operation?.cancel() }
+    }
+
+    /// 截图器按联动开关决定是否启动原神，单次请求则可以直接启动本机已选游戏。
+    private func startGameEntry(fromCapture: Bool = false, external: Bool = false) -> String? {
+        if let reason = musicStartBlockReason { return reason }
+        guard captureConnection?.window.isGame != false else { return "请先断开非原神窗口的截图器。" }
+        let running = realtimeApplication
+        let url = selectedGenshinApplicationURL
+        if running == nil {
+            if fromCapture && !linkedStartEnabled { return "请先打开原神，或勾选“同时启动原神”。" }
+            guard let url, let identifier = PlayCoverGame.gameIdentifier(at: url) else {
+                return "请先在首页检测或选择 PlayCover 安装的原神应用。"
             }
-            await recognizer.close()
-            operation = nil
-            resumeRealtimeIfReady()
+            if let connection = captureConnection, connection.app.bundleIdentifier != identifier {
+                return "所选应用与原截图器连接的游戏版本不同，请先停止截图器。"
+            }
         }
+        // 外部请求不代替用户申请系统权限，也不使用客户端提供的路径。
+        if external, let reason = externalPermissionError { return reason }
+        // 在开始连接前清理上一次错误，保留本次窗口布局调整给出的提示。
+        dismissToast()
+        gameEntryState = .starting
+        runExclusive(onFinish: {
+            if self.gameEntryState.active {
+                self.gameEntryState = Task.isCancelled ? .stopped : .failed
+                if !Task.isCancelled { self.showToast(self.status) }
+            }
+            self.gameEntryResult = self.status
+        }) {
+            if external {
+                if let reason = self.externalPermissionError { throw PlayCoverGame.failure(reason) }
+            } else {
+                try self.requireScreenAccess()
+                try self.requireInputAccess()
+            }
+            let app: NSRunningApplication
+            if let running { app = running }
+            else if let url { app = try await self.launchGenshin(at: url) }
+            else { throw PlayCoverGame.failure(Self.genshinDetectionWarningText) }
+
+            self.gameEntryState = .waiting
+            self.status = "正在等待原神窗口…"
+            let source = try await self.waitForCaptureWindow(processID: app.processIdentifier,
+                                                             windowID: self.preferredGameWindowID)
+            try Task.checkCancellation()
+            let result = try await GameEntryTask.run(in: app, source: source) { state, message in
+                self.gameEntryState = state
+                self.status = message
+            }
+            try Task.checkCancellation()
+            guard result == .ready else {
+                self.gameEntryState = .manual
+                self.showToast("请手动处理登录、验证或确认提示，再点“立即进入游戏”。")
+                return
+            }
+            // 单次进入只复原原有触发器，首页启动截图器才启用配置中的全部触发器。
+            try await self.connectCapture(to: source, app: app, startTriggers: fromCapture)
+            self.gameEntryState = .ready
+            self.status = "已进入原神大世界，截图器已连接。如需手柄，请在原神「设置 → 控制」中手动开启。"
+        }
+        return nil
     }
 
     private var selectedGenshinApplicationURL: URL? {
@@ -1161,14 +1796,14 @@ final class GameProbeModel {
     }
 
     /// 启动后游戏窗口可能比进程更晚出现，最多等待 30 秒。
-    private func waitForCaptureWindow(processID: pid_t) async throws -> PlayCoverGame.WindowSource {
+    private func waitForCaptureWindow(processID: pid_t, windowID: CGWindowID? = nil) async throws -> PlayCoverGame.WindowSource {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(30)
         var lastError: (any Error)?
         while clock.now < deadline {
             try Task.checkCancellation()
             do {
-                if let source = try await PlayCoverGame.findWindow(processID: processID) { return source }
+                if let source = try await PlayCoverGame.findWindow(processID: processID, windowID: windowID) { return source }
             } catch {
                 lastError = error
             }
@@ -1207,7 +1842,7 @@ final class GameProbeModel {
 
     /// 先验证目标能输出画面，再更新运行状态和后续任务共用的目标。
     private func connectCapture(to source: PlayCoverGame.WindowSource, app: NSRunningApplication,
-                                manual: Bool = false) async throws {
+                                manual: Bool = false, startTriggers: Bool = true) async throws {
         try Task.checkCancellation()
         let image = try await source.screenshot()
         try Task.checkCancellation()
@@ -1215,19 +1850,26 @@ final class GameProbeModel {
         if manual, !canStartCapture {
             throw PlayCoverGame.failure("请先停止当前截图器或任务，再连接所选窗口。")
         }
+        debugCapture.cancel()
         captureConnection = (source.target, app)
         gameCaptureSource = (source, preferredGameWindowID)
+        statusLog = GameStatusLog()
         gameAvailability = .ready
-        storyRunRequested = source.target.isGame
-        quickTeleportRunRequested = source.target.isGame && quickTeleportSettings.enabled
-        mapMaskRunRequested = source.target.isGame && mapMask.enabled
-        skillCooldownRunRequested = source.target.isGame && skillCooldownSettings.enabled
-        autoEatRunRequested = source.target.isGame && autoEatSettings.enabled
-        dismissToast()
+        if !gameEntryState.active { gameEntryState = .idle }
+        if startTriggers {
+            rewardCaptureRequested = source.target.isGame && debugScreenshots.savesRewards
+            storyRunRequested = source.target.isGame
+            quickTeleportRunRequested = source.target.isGame && quickTeleportSettings.enabled
+            mapMaskRunRequested = source.target.isGame && mapMask.enabled
+            skillCooldownRunRequested = source.target.isGame && skillCooldownSettings.enabled
+            autoEatRunRequested = source.target.isGame && autoEatSettings.enabled
+        }
+        if manual { dismissToast() }
         hasGame = true
         frame = image
         let name = source.target.title.isEmpty ? source.target.applicationName : source.target.title
         status = "已连接「\(name)」，捕获尺寸 \(image.width) × \(image.height)。"
+        syncStatusOverlay()
         updateStoryAudio()
         resumeRealtimeIfReady()
     }
@@ -1235,12 +1877,15 @@ final class GameProbeModel {
     /// 停止当前任务并解除截图器绑定。
     func stopCapture() {
         cancel()
+        if !gameEntryState.active { gameEntryState = .idle }
         dismissToast()
         captureConnection = nil
         gameCaptureSource = nil
         updateStoryAudio()
         hasGame = PlayCoverGame.running != nil
         status = "截图器已停止。"
+        statusLog = GameStatusLog()
+        syncStatusOverlay()
     }
 
     func testMapKey() {
@@ -1255,6 +1900,13 @@ final class GameProbeModel {
     func inspectPrompt() {
         run { app in
             try self.requireScreenAccess()
+            if self.controllerPickEnabled {
+                let image = try await self.captureGameFrame(in: app)
+                self.frame = image
+                _ = try await self.controllerCandidate(in: image)
+                self.status = self.lastPickDecision
+                return
+            }
             let ocrEngine = self.pickOCREngine
             let match = try await self.capturePrompt(in: app, ocrEngine: ocrEngine)
             let score = match.score.formatted(.percent.precision(.fractionLength(0)))
@@ -1280,7 +1932,28 @@ final class GameProbeModel {
         run { app in
             try self.requireScreenAccess()
             try self.requireInputAccess()
+            let controller = self.controllerPickEnabled
             try await self.prepareInput(in: app)
+            guard controller == self.controllerPickEnabled else { return }
+            if controller {
+                guard PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
+                    self.status = "手柄拾取仅支持原神窗口。"
+                    return
+                }
+                let first = try await self.captureGameFrame(in: app)
+                guard let target = try await self.confirmedControllerPick(first, recapture: {
+                    try await self.captureGameFrame(in: app)
+                }) else {
+                    self.status = self.lastPickDecision
+                    return
+                }
+                guard let key = try await PlayCoverGame.tapControllerPick(in: app, layout: self.controllerLayout) else {
+                    self.status = "请松开拾取键或组合键后再试。"
+                    return
+                }
+                self.status = "「\(target.name)」已发键盘 \(key)（手柄 X）"
+                return
+            }
             let ocrEngine = self.pickOCREngine
             let match = try await self.capturePrompt(in: app, ocrEngine: ocrEngine)
             guard match.detected else {
@@ -1289,8 +1962,8 @@ final class GameProbeModel {
             }
             let decision = try await self.evaluatePick(match: match, in: self.frame, pickKey: self.autoPickKey,
                                                        ocrEngine: ocrEngine)
-            guard ocrEngine == self.pickOCREngine else {
-                self.status = "拾取文字识别引擎已切换，请重新尝试拾取。"
+            guard ocrEngine == self.pickOCREngine, !self.controllerPickEnabled else {
+                self.status = "拾取设置已切换，请重新尝试拾取。"
                 return
             }
             guard decision.shouldPick else {
@@ -1333,6 +2006,18 @@ final class GameProbeModel {
         }
         let options = maps.options
         run { app in
+            // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
+            let started = ContinuousClock.now
+            var completed = 0
+            var finished = false
+            self.notifications.post("group.start", "配置组「\(group.name)」开始执行")
+            defer {
+                var message = "配置组「\(group.name)」" + (finished ? "已完成" : "已中止")
+                if self.notifications.settings.summary {
+                    message += "，已完成 \(completed) 次，耗时 \(started.duration(to: .now).components.seconds) 秒"
+                }
+                self.notifications.post("group.end", message, success: finished)
+            }
             let game = try await self.prepareMapGame(app)
             for entry in entries {
                 try Task.checkCancellation()
@@ -1347,8 +2032,10 @@ final class GameProbeModel {
                     case .script:
                         try await self.executeMapScript(url, options: options, game: game)
                     }
+                    completed += 1
                 }
             }
+            finished = true
             self.status = "配置组「\(group.name)」已完成。"
         }
     }
@@ -1365,13 +2052,16 @@ final class GameProbeModel {
     private func executeMapScript(_ url: URL, options: MapRouteOptions, game: MapGameSession) async throws {
         let gameAPI = MapScriptGameAPI(game: game)
         do {
-            try await MapScriptProcess.run(url, gameAPI: gameAPI) { route in
+            try await MapScriptProcess.run(url, gameAPI: gameAPI, notify: { text, error in
+                self.notifications.script(text, error: error)
+            }) { route in
                 try await self.executeRoute(route, options: options, game: game)
             } status: { message in
                 self.status = message
             }
             await gameAPI.close()
         } catch {
+            if !(error is CancellationError) { notifications.script("地图脚本执行失败，请查看 BetterFI。", error: true) }
             await gameAPI.close()
             throw error
         }
@@ -1453,10 +2143,17 @@ final class GameProbeModel {
             } pick: { image in
                 try Task.checkCancellation()
                 self.frame = image
+                if self.controllerPickEnabled {
+                    guard try await self.confirmedControllerPick(image, recapture: { try await game.capture() }) != nil else {
+                        return false
+                    }
+                    return try await game.pickWithController()
+                }
                 let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
                 guard prompt.detected, !prompt.isTransitioning else { return false }
                 let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey,
                                                            ocrEngine: .automatic)
+                guard !self.controllerPickEnabled else { return false }
                 if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
                 return decision.shouldPick
             }
@@ -1528,6 +2225,47 @@ final class GameProbeModel {
             guard !Task.isCancelled else { return }
             self?.saveFilterSettings()
         }
+    }
+
+    /// 先定位手柄 X 和同一行文字，再用原有 Paddle 与 Vision 识别物品名。
+    private func controllerCandidate(in image: CGImage) async throws -> ControllerPickCandidate? {
+        let started = ContinuousClock.now
+        guard let prompt = try await recognizer.detectController(in: image) else {
+            lastItemName = ""
+            lastPickDecision = "等待手柄 X 拾取提示。"
+            return nil
+        }
+        recognitionMilliseconds = Self.milliseconds(ContinuousClock.now - started)
+        let name = try await readItemName(match: prompt, in: image, pickKey: autoPickKey, ocrEngine: .automatic) ?? ""
+        try Task.checkCancellation()
+        guard controllerPickEnabled else { return nil }
+        let decision = nameFilter.controllerDecision(name)
+        lastPickDecision = decision.reason
+        guard decision.shouldPick else { return nil }
+        // 数量角标因动画时隐时现，两帧复核与浮层都用名单核对过的名称。
+        let item = PickNameFilter.controllerName(name)
+        lastItemName = item
+        return ControllerPickCandidate(prompt: prompt, name: item)
+    }
+
+    /// 单次拾取和路线没有持续帧流，主动重取画面并沿用同一套复核规则。
+    private func confirmedControllerPick(_ first: CGImage, recapture: () async throws -> CGImage) async throws -> ControllerPickCandidate? {
+        let inputRevision = controllerRevision
+        var tracker = ControllerPickTracker()
+        guard let candidate = try await controllerCandidate(in: first) else { return nil }
+        _ = tracker.confirmed(candidate, at: .now)
+        try await Task.sleep(for: .milliseconds(80))
+        guard controllerPickEnabled else { return nil }
+        let started = ContinuousClock.now
+        let second = try await recapture()
+        frame = second
+        guard let target = try await controllerCandidate(in: second) else { return nil }
+        guard controllerRevision == inputRevision, tracker.confirmed(target, at: started),
+              ContinuousClock.now - started <= .milliseconds(300) else {
+            lastPickDecision = "手柄拾取提示已变化或过期，未发送按键。"
+            return nil
+        }
+        return target
     }
 
     private func readItemName(match: PickPrompt, in image: CGImage?, pickKey: String,
@@ -1686,28 +2424,43 @@ final class GameProbeModel {
 
     /// 共享已经定位到目标应用的任务生命周期与取消入口。
     private func run(in app: NSRunningApplication, allowWhilePicking: Bool = false, music: MusicAlbumTask.Mode? = nil,
+                     onFinish: (() -> Void)? = nil,
                      _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
         guard operation == nil, allowWhilePicking || !isAutoPicking else { return }
+        hasGame = true
+        runExclusive(music: music, onFinish: onFinish) { try await action(app) }
+    }
+
+    /// 进程尚未启动的任务也须先等待实时触发器完全退出，才能使用同一窗口。
+    private func runExclusive(music: MusicAlbumTask.Mode? = nil, onFinish: (() -> Void)? = nil,
+                              _ action: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        if !tcgStepRunning { tcgSteps.reset() }
         let endingRealtime = realtimeTask
         if isAutoPicking { autoPickRestorePending = true }
         endingRealtime?.cancel()
         mapMaskOverlay.hide()
         skillCooldownTrigger?.reset()
-        hasGame = true
         status = "正在处理…"
         musicMode = music
         operation = Task {
             await endingRealtime?.value
             do {
                 try Task.checkCancellation()
-                try await action(app)
+                if music != nil { notifications.post("album.start", "自动千音雅集开始演奏") }
+                try await action()
+                if music != nil { notifications.post("album.end", "自动千音雅集演奏结束") }
             } catch is CancellationError {
+                notifications.post("task.cancel", "BetterFI 任务已取消", success: false)
                 status = "操作已取消。"
             } catch {
+                notifications.post(music == nil ? "task.error" : "album.error",
+                                   music == nil ? "任务执行失败，请查看 BetterFI。" : "自动千音雅集演奏失败。", success: false)
                 if music != nil { showToast(error.localizedDescription) }
                 else { status = error.localizedDescription }
             }
             await recognizer.close()
+            onFinish?()
             musicMode = nil
             operation = nil
             resumeRealtimeIfReady()
@@ -1715,12 +2468,262 @@ final class GameProbeModel {
     }
 
     private func requireScreenAccess() throws {
+        // 授权请求返回后，以当前进程的实际可用状态更新菜单。
+        defer { screenAccessGranted = CGPreflightScreenCaptureAccess() }
         try PlayCoverGame.requireScreenAccess()
     }
 
     private func requireInputAccess() throws {
+        defer { inputAccessGranted = CGPreflightPostEventAccess() }
         guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
-            throw PlayCoverGame.failure("请在「隐私与安全性 → 辅助功能」授权 BetterFI，再试一次。")
+            throw PlayCoverGame.permissionFailure("设备控制和数据访问（辅助功能）")
+        }
+    }
+}
+
+/// 外部访问仅复用已有游戏能力，不向客户端暴露可执行脚本、路径或通用键鼠输入。
+private extension GameProbeModel {
+    /// 将路径类异常留在本机，避免日志带出用户目录和文件名。
+    static func externalMessage(_ text: String) -> String {
+        if text.contains("/Users/") || text.contains("file://") || text.contains("/Volumes/") {
+            return "状态包含本机路径，请在 BetterFI 内查看详情。"
+        }
+        return String(text.prefix(512))
+    }
+
+    /// 读取应用已有状态不会连接截图器、主动识图或申请系统权限。
+    func handleExternalRequest(_ request: ExternalAccessRequest) async -> ExternalAccessService.Response {
+        switch request.method {
+        case "status":
+            return [
+                "game": gameAvailability.rawValue, "connected": captureConnection?.window.isGame == true,
+                "screenAccess": CGPreflightScreenCaptureAccess(), "inputAccess": CGPreflightPostEventAccess(),
+                "controllerMode": controllerMode.enabled, "status": externalStatus ?? permissionStatus,
+                "gameEntryState": gameEntryState.rawValue,
+                "task": externalTask, "canStop": !maps.isRecording && (operation != nil || realtimeTask != nil),
+                "interactionCount": interactionCount, "recognitionMilliseconds": recognitionMilliseconds
+            ]
+        case "tcg":
+            return ["running": tcgRunning, "stepRunning": tcgStepRunning, "status": Self.externalMessage(tcgStatus),
+                    "recoveryPending": tcgRecovery.pending, "mcpMonitoring": tcgRecovery.monitoring,
+                    "localVisionEnabled": tcgRecovery.localEnabled && tcgRecovery.localConfigured,
+                    "strategy": tcgStrategy?.lastPathComponent ?? "默认策略", "controllerMode": controllerMode.enabled]
+        case "tcgBoard", "tcgStep": return await externalTcgStep(request)
+        case "tcgRecovery":
+            return tcgRecovery.poll(running: tcgRunning && operation?.isCancelled == false)
+        case "resolveTcgRecovery":
+            guard tcgRunning, operation?.isCancelled == false,
+                  let id = request.arguments?.requestId, let action = request.arguments?.action else {
+                return ["error": "请先取得本局有效的七圣求助。"]
+            }
+            return tcgRecovery.resolve(id: id, action: action, focus: request.arguments?.focus)
+        case "triggers": return externalTriggers
+        case "map":
+            var result: ExternalAccessService.Response = [
+                "map": maps.route.mapName, "points": maps.route.points.count,
+                "groups": maps.groups.count, "recording": maps.isRecording, "records": maps.records.count
+            ]
+            if let position = maps.mapPosition {
+                result["lastPosition"] = ["x": position.x, "y": position.y, "heading": position.heading,
+                                          "confidence": position.confidence]
+            }
+            return result
+        case "screenshot": return await externalScreenshot()
+        case "start": return startExternalTask(request.arguments?.task)
+        case "setTrigger": return setExternalTrigger(request.arguments)
+        case "stop":
+            guard !maps.isRecording else { return ["error": "正在录制路线，请在 BetterFI 内停止录制。"] }
+            guard operation != nil || realtimeTask != nil else { return ["error": "没有正在运行的任务。"] }
+            // 独立任务结束后按原有规则恢复触发器。只有单独停止实时任务时才清空其运行请求。
+            let task = externalTask
+            if tcgRunning { stopTcg() }
+            else if let operation { operation.cancel() }
+            else { cancel() }
+            externalAccess.log("已请求停止 \(task)。", source: "ExternalAccess")
+            return ["accepted": true, "task": task]
+        default: return ["error": "不支持的操作。"]
+        }
+    }
+
+    /// 根据当前任务槽返回稳定标识，避免客户端从界面文案猜测任务类型。
+    var externalTask: String {
+        if gameEntryState.active { return "enterGame" }
+        if tcgRunning { return "tcg" }
+        if tcgStepRunning { return "tcgStep" }
+        if musicMode != nil { return "music" }
+        if redemption.running { return "redemption" }
+        if maps.isRecording { return "recording" }
+        if operation != nil { return "operation" }
+        if realtimeTask != nil { return "realtime" }
+        return "idle"
+    }
+
+    /// enabled 为持久设置，running 仅表示当前实时循环中已激活的触发器。
+    var externalTriggers: ExternalAccessService.Response {
+        let running = realtimeTask?.isCancelled == false && operation == nil
+        return [
+            "autoPick": ["enabled": autoPickEnabled, "running": running && isAutoPicking],
+            "autoStory": ["enabled": storySettings.enabled(.enabled), "running": running && storyActive],
+            "quickTeleport": ["enabled": quickTeleportSettings.enabled, "running": running && quickTeleportActive],
+            "autoEat": ["enabled": autoEatSettings.enabled, "running": running && autoEatActive],
+            "mapMask": ["enabled": mapMask.enabled, "running": running && mapMaskActive],
+            "skillCooldown": ["enabled": skillCooldownSettings.enabled, "running": running && skillCooldownActive]
+        ]
+    }
+
+    /// 外部控制只静默检查权限，禁止代替用户弹出系统授权请求。
+    var externalPermissionError: String? {
+        if !CGPreflightScreenCaptureAccess() { return "请先在本机授予 BetterFI 屏幕录制权限。" }
+        if !CGPreflightPostEventAccess() { return "请先在本机授予 BetterFI 辅助功能权限。" }
+        return nil
+    }
+
+    /// 除单次进入游戏外，外部控制只能使用已运行的原神。
+    var externalStartError: String? {
+        if let reason = musicStartBlockReason { return reason }
+        if captureConnection?.window.isGame == false || gameApplication == nil { return "请先打开原神并选择游戏窗口。" }
+        if gameEntryState.pausesRealtime { return "进门尚未完成，请处理提示后重试 enterGame，或在首页重新连接截图器。" }
+        return externalPermissionError
+    }
+
+    /// 只启动用户当前配置的任务，保留手动启动时的策略、支援牌和并发限制。
+    func startExternalTask(_ task: String?) -> ExternalAccessService.Response {
+        if task == "enterGame" {
+            if let reason = startGameEntry(external: true) { return ["error": reason] }
+            externalAccess.log("已请求启动 enterGame。", source: "ExternalAccess")
+            return ["accepted": true, "task": "enterGame"]
+        }
+        guard let task, task == "tcg" || task == "realtime" else { return ["error": "任务仅支持 enterGame、tcg 或 realtime。"] }
+        if let error = externalStartError { return ["error": error] }
+        if task == "tcg" {
+            guard controllerMode.enabled else { return ["error": "请先在 BetterFI 首页开启手柄模式。"] }
+            let support = UserDefaults.standard.object(forKey: "TcgSupportCardsEnabled") as? Bool ?? true
+            startTcg(supportCards: support)
+            guard operation != nil else { return ["error": "未能启动七圣对局。"] }
+        } else {
+            guard realtimeTask == nil else { return ["error": "实时任务已启动或正在停止。"] }
+            guard gameAvailability == .ready else { return ["error": gameAvailabilityText] }
+            guard autoPickEnabled || storySettings.enabled(.enabled) || quickTeleportSettings.enabled ||
+                    mapMask.enabled || skillCooldownSettings.enabled || autoEatSettings.enabled else {
+                return ["error": "请先开启至少一项实时功能。"]
+            }
+            autoPickRestorePending = autoPickEnabled
+            storyRunRequested = storySettings.enabled(.enabled)
+            quickTeleportRunRequested = quickTeleportSettings.enabled
+            mapMaskRunRequested = mapMask.enabled
+            skillCooldownRunRequested = skillCooldownSettings.enabled
+            autoEatRunRequested = autoEatSettings.enabled
+            updateStoryAudio()
+            resumeRealtimeIfReady()
+            guard realtimeTask != nil else { return ["error": "实时任务尚未启动，请检查游戏窗口。"] }
+        }
+        externalAccess.log("已请求启动 \(task)。", source: "ExternalAccess")
+        return ["accepted": true, "task": task]
+    }
+
+    /// 仅开放界面已有的六个开关，调用对应入口以统一保存、预热与停止逻辑。
+    func setExternalTrigger(_ arguments: ExternalAccessRequest.Arguments?) -> ExternalAccessService.Response {
+        guard let name = arguments?.trigger, let enabled = arguments?.enabled else { return ["error": "需要功能名和布尔开关值。"] }
+        if let reason = musicStartBlockReason { return ["error": reason] }
+        if enabled, let error = externalStartError { return ["error": error] }
+        switch name {
+        case "autoPick": setAutoPickEnabled(enabled)
+        case "autoStory": setStorySetting(.enabled, value: String(enabled))
+        case "quickTeleport": setQuickTeleportEnabled(enabled)
+        case "autoEat": setAutoEatEnabled(enabled)
+        case "mapMask": setMapMaskEnabled(enabled)
+        case "skillCooldown": setSkillCooldownEnabled(enabled)
+        default: return ["error": "未知功能，请通过 get_bgi_trigger_status 查看支持的名称。"]
+        }
+        externalAccess.log("\(name) 已\(enabled ? "开启" : "关闭")。", source: "ExternalAccess")
+        return externalTriggers
+    }
+
+    /// 看牌不发键，出牌沿用独立任务的互斥、暂停实时触发、取消与恢复机制。
+    func externalTcgStep(_ request: ExternalAccessRequest) async -> ExternalAccessService.Response {
+        guard !externalScreenshotPending else { return ["error": "已有取帧或七圣操作，请稍后重新看牌。"] }
+        if let reason = externalStartError { return ["error": reason] }
+        guard controllerMode.enabled,
+              let keyboard = TcgKeyboard(confirm: storySettings.controllerConfirm.rawValue,
+                                         layoutArgument: controllerLayout.rawValue) else {
+            return ["error": "请在 BetterFI 和游戏内开启手柄模式，并确认按键布局。"]
+        }
+        guard let app = gameApplication, PlayCoverGame.isForeground(app) else {
+            return ["error": "请保持原神窗口在前台，再重新看牌。"]
+        }
+        let started = ContinuousClock.now
+        let revision = controllerRevision
+        let generation = tcgSteps.generation
+        let window = preferredGameWindowID
+        let coverUID = debugScreenshots[.coverUID]
+        externalScreenshotPending = true
+        defer { externalScreenshotPending = false }
+
+        // 取帧与按键都要重新核对当前授权，权限切换、停止和其他独立任务使旧画面失效。
+        func perform(_ move: TcgStepSession.Move?) async -> ExternalAccessService.Response {
+            let result = await tcgSteps.perform(move, app: app, windowID: window, revision: revision, keyboard: keyboard,
+                                   coverUID: coverUID, started: started) {
+                let access = self.externalAccess
+                return access.isRunning && access.settings.mcpEnabled && access.settings.allowScreenshot &&
+                    access.settings.allowControl && self.externalPermissionError == nil &&
+                    self.tcgSteps.generation == generation && self.controllerRevision == revision &&
+                    self.controllerMode.enabled && self.debugScreenshots[.coverUID] == coverUID &&
+                    self.preferredGameWindowID == window && self.captureConnection?.window.isGame != false &&
+                    self.gameApplication?.processIdentifier == app.processIdentifier && !self.maps.isRecording &&
+                    (move == nil ? self.operation == nil : self.tcgStepRunning)
+            }
+            notifications.observeDuel(result["phase"] as? String)
+            return result
+        }
+
+        if request.method == "tcgBoard" { return await perform(nil) }
+        guard let move = tcgSteps.consume(id: request.arguments?.frameId, action: request.arguments?.action) else {
+            return ["error": "画面编号无效、已过期或不支持当前动作。请重新 get_bgi_tcg_board。"]
+        }
+        var response: ExternalAccessService.Response = ["error": "七圣操作已取消，请重新看牌。"]
+        tcgStepRunning = true
+        runExclusive(onFinish: { self.tcgStepRunning = false }) {
+            response = await perform(move)
+            self.status = response["error"] as? String ?? "七圣逐步出牌已发送，等待 AI 查看新画面。"
+        }
+        await operation?.value
+        return response
+    }
+
+    /// 通知仅使用有录屏权限的原神窗口，始终遮挡 UID，不经过调试存图和外部访问授权。
+    private func notificationScreenshot() async -> String? {
+        guard notifications.settings.images, CGPreflightScreenCaptureAccess(),
+              captureConnection?.window.isGame != false, let app = gameApplication,
+              let source = try? await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredGameWindowID),
+              source.target.isGame, !app.isTerminated, notifications.settings.images,
+              let image = try? await PlayCoverGame.capture(source: source) else { return nil }
+        return await Task.detached(priority: .utility) {
+            try? ExternalGameScreenshot.encode(image, coverUID: true).base64EncodedString()
+        }.value
+    }
+
+    /// 只获取实时的原神窗口。重新验证进程与窗口归属，不使用预览缓存、全屏或调试存图链路。
+    func externalScreenshot() async -> ExternalAccessService.Response {
+        guard !externalScreenshotPending else { return ["error": "正在获取游戏画面，请稍后再试。"] }
+        guard CGPreflightScreenCaptureAccess() else { return ["error": "BetterFI 尚未获得屏幕录制权限。"] }
+        guard captureConnection?.window.isGame != false, let app = gameApplication else {
+            return ["error": "未找到可用的原神窗口。"]
+        }
+        externalScreenshotPending = true
+        defer { externalScreenshotPending = false }
+        do {
+            guard let source = try await PlayCoverGame.findWindow(processID: app.processIdentifier, windowID: preferredGameWindowID),
+                  source.target.isGame, !app.isTerminated, externalAccess.settings.allowScreenshot else {
+                return ["error": "游戏窗口不可用或截图授权已关闭。"]
+            }
+            let image = try await PlayCoverGame.capture(source: source)
+            let coverUID = debugScreenshots[.coverUID]
+            let encoded = try await Task.detached(priority: .userInitiated) {
+                try ExternalGameScreenshot.encode(image, coverUID: coverUID).base64EncodedString()
+            }.value
+            return ["mimeType": "image/jpeg", "data": encoded]
+        } catch {
+            return ["error": "无法获取原神窗口画面，请检查录屏授权和游戏窗口。"]
         }
     }
 }

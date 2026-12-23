@@ -33,6 +33,7 @@ struct MapRouteChecks {
         let projected = bounds.project(x: 160, y: 20)
         precondition(projected?.x == 0.25 && projected?.y == 0.7)
         try checkMapMask()
+        checkCompassAnchor()
         let position = MapPlayerPosition(x: 10, y: 10, heading: 0, confidence: 1)
         precondition(position.bearing(to: MapRoutePoint(x: 9, y: 10)) == 0)
         precondition(position.bearing(to: MapRoutePoint(x: 10, y: 9)) == 90)
@@ -41,6 +42,38 @@ struct MapRouteChecks {
         precondition(combat.count == 4 && combat[0].slot == 2 && combat[0].seconds == 0.8 && combat[2].slot == nil)
         try checkScript(executable: URL(fileURLWithPath: CommandLine.arguments[2]))
         print("原版路线 JSON、坐标轴、透明留边、战斗策略和 JavaScript 路线入口校验通过。")
+    }
+
+    /// 复现实机圆边切换、误检和窗口缩放。文字不跟随单帧抖动，资源点继续使用实时投影。
+    private static func checkCompassAnchor() {
+        let window = CGSize(width: 1478, height: 859)
+        let frames = [CGRect(x: 62, y: 48, width: 201, height: 201),
+                      CGRect(x: 57, y: 46, width: 206, height: 206),
+                      CGRect(x: 62, y: 46, width: 204, height: 204)]
+        var anchor = MapMaskProjection.CompassAnchor()
+        precondition(!anchor.isTracking)
+        let outlier = CGRect(x: 22, y: 120, width: 120, height: 120)
+        precondition(anchor.update(outlier, in: window) == nil && anchor.isTracking)
+        precondition(anchor.update(frames[2], in: window) == nil)
+        guard let fixed = anchor.update(frames[0], in: window) else { fatalError("方位未完成校准") }
+        precondition(fixed.midX == frames[0].midX && fixed.midY == frames[0].midY && fixed.width == 201)
+        for i in 0..<120 {
+            let frame = i % 9 == 0 ? outlier : frames[i % frames.count]
+            precondition(anchor.update(frame, in: window) == fixed)
+        }
+        // 真实布局改变必须持续出现，不能累加分散的误检。
+        let moved = frames[2].offsetBy(dx: 26, dy: 15)
+        for _ in 0..<4 { precondition(anchor.update(moved, in: window) == fixed) }
+        precondition(anchor.update(moved, in: window) == moved)
+        let resized = CGSize(width: 1920, height: 1080)
+        let large = CGRect(x: 73, y: 85, width: 250, height: 250)
+        precondition(anchor.update(large, in: resized) == nil)
+        precondition(anchor.update(large, in: resized) == nil)
+        precondition(anchor.update(large, in: resized) == large)
+        let player = CGPoint(x: 0.5, y: 0.5)
+        precondition(MapMaskProjection.location(player, in: frames[0], circle: true)
+                     != MapMaskProjection.location(player, in: frames[1], circle: true))
+        print("小地图方位抗抖、离群帧、布局切换和窗口缩放检查通过。")
     }
 
     private static func checkMapMask() throws {
@@ -56,6 +89,27 @@ struct MapRouteChecks {
         precondition(MapMaskProjection.location(world.project(x: point.x, y: point.y), in: area, circle: false)
                      == CGPoint(x: 220, y: 390))
         precondition(MapMaskProjection.location(world.project(x: 211, y: 20), in: area, circle: false) == nil)
+
+        // 左缘仍露出部分图标时显示。命中范围按屏幕尺寸计算，重叠判定仅取与目标直接相交超过一半的点位。
+        precondition(MapMaskProjection.location(world.project(x: 211, y: 20), in: area, circle: false, size: 12)
+                     == CGPoint(x: 16, y: 390))
+        let hit = MapMaskProjection.HitCircle(center: .zero, radius: 5)
+        precondition(hit.contains(CGPoint(x: 3, y: 4)) && !hit.contains(CGPoint(x: 4, y: 4)))
+        precondition(hit.overlaps(.init(center: CGPoint(x: 4, y: 0), radius: 5)))
+        precondition(!hit.overlaps(.init(center: CGPoint(x: 4.1, y: 0), radius: 5)))
+        precondition(hit.overlaps(.init(center: .zero, radius: 11)))
+        precondition(!hit.overlaps(.init(center: CGPoint(x: 11, y: 0), radius: 11)))
+
+        // 从屏幕两侧拖动时，轨迹不应经过左上角或最右侧分层按钮。
+        for frame in [CGSize(width: 1920, height: 1080), CGSize(width: 1600, height: 1000)] {
+            precondition(!MapScreenBounds.canSelect(CGPoint(x: 0.16, y: 0.2), in: frame))
+            for target in [CGPoint(x: -1, y: 2), CGPoint(x: 2, y: -1), CGPoint(x: 0.16, y: 0.2)] {
+                let drag = MapScreenBounds.dragToCenter(target)
+                precondition(MapScreenBounds.canSelect(drag.start, in: frame) && MapScreenBounds.canSelect(drag.end, in: frame))
+                precondition(abs(drag.end.x - drag.start.x - min(max(0.5 - target.x, -0.34), 0.34)) < 0.0001)
+                precondition(abs(drag.end.y - drag.start.y - min(max(0.5 - target.y, -0.33), 0.33)) < 0.0001)
+            }
+        }
 
         let result = Data(#"{"center":{"x":160,"y":20},"halfWidth":{"x":0,"y":-100},"area":{"x":0.05,"y":0.02,"width":0.1,"height":0.2}}"#.utf8)
         let mini = try JSONDecoder().decode(MapMaskProjection.MiniViewport.self, from: result)

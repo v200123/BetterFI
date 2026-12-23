@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NotificationSource>../../BetterGenshinImpact/Service</NotificationSource>
+    <ExternalSource>../../BetterGenshinImpact/Service/ExternalAccess</ExternalSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
+    <PackageReference Include="Serilog" Version="4.3.1" />
+    <!-- 与 Windows 端共用基本工具、返回模型和有界日志分发，隔离 WPF 与实例管理。 -->
+    <Compile Include="$(ExternalSource)/IBgiExternalCapabilityService.cs;$(ExternalSource)/Models/*.cs;$(ExternalSource)/Mcp/BgiMcpTools.cs;$(ExternalSource)/ExternalLogWebSocketHandler.cs" />
+    <Compile Include="$(ExternalSource)/Logging/*.cs" Exclude="$(ExternalSource)/Logging/ExternalLogSink.cs" />
+    <!-- 通知进程与现有服务共用运行时。凭据、会话存储和本机通知由 Swift 管理。 -->
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" />
+    <PackageReference Include="MailKit" Version="4.16.0" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <Compile Include="$(NotificationSource)/Notifier/**/*.cs"
+             Exclude="$(NotificationSource)/Notifier/WindowsUwpNotifier.cs;$(NotificationSource)/Notifier/NotifierManager.cs;$(NotificationSource)/Notifier/WebSocketNotifier.cs;$(NotificationSource)/Notifier/WechatClawbotSessionStore.cs" />
+    <Compile Include="$(NotificationSource)/Notification/NotificationConfig.cs;$(NotificationSource)/Notification/Model/Enum/*.cs;$(NotificationSource)/Notification/Converter/*DateTimeJsonConverter.cs;$(NotificationSource)/../Infrastructure/Network/HttpClientNames.cs" />
+  </ItemGroup>
+</Project>

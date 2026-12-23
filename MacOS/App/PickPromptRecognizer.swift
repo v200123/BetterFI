@@ -55,6 +55,12 @@ actor PickPromptRecognizer {
         templateName = nil
     }
 
+    /// 在识别队列中保留手柄提示的颜色。键鼠模板只用于原识别路径及名称服务的预热。
+    func detectController(in image: CGImage) throws -> PickPrompt? {
+        try Task.checkCancellation()
+        return ControllerPickVision.detect(in: image)
+    }
+
     func detect(in image: CGImage, pixels: PickFramePixels? = nil, pickKey: String = "F", needsName: Bool = false,
                 needsExcludedName: Bool = false, transitionWaitExpired: Bool = false,
                 ocrEngine: PickOCREngine = .automatic) throws -> PickPrompt {

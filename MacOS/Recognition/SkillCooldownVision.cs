@@ -8,8 +8,9 @@ namespace BetterFI.Mac.Recognition;
 /// <summary>用原版队伍编号、出战标识、头像模型和战技冷却区域识别单人四角色队伍。</summary>
 internal sealed class SkillCooldownVision(string assets, string recognition) : IDisposable
 {
-    /// <summary>槽位编号从零开始，偏移以 1920 宽画面中的像素表示。</summary>
-    public sealed record Hud(bool CoOp, int? ActiveSlot = null, double OffsetY = 0, string?[]? Team = null);
+    /// <summary>槽位编号从零开始，偏移与实测槽位间距以 1920 宽画面中的像素表示。</summary>
+    public sealed record Hud(bool CoOp, int? ActiveSlot = null, double OffsetY = 0, string?[]? Team = null,
+        double SlotGap = 96);
 
     /// <summary>1920 像素宽时第一个序号模板的参考纵坐标。</summary>
     private const int ReferenceIndexY = 259;
@@ -58,7 +59,8 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
             active = FindActiveByColor(gray, slots);
 
         var names = identifyTeam ? slots.Select(slot => Identify(frame, slot, s)).ToArray() : null;
-        return new Hud(false, active >= 0 ? active : null, slots[0].Y / s - ReferenceIndexY, names);
+        var slotGap = (slots[^1].Y - slots[0].Y) / ((slots.Length - 1) * s);
+        return new Hud(false, active >= 0 ? active : null, slots[0].Y / s - ReferenceIndexY, names, slotGap);
     }
 
     /// <summary>从实测编号拟合共线的队伍槽位，兼容不同界面间距并容忍一个编号未匹配。</summary>
@@ -219,7 +221,7 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
         Paste("index_3", 1865, 451);
         Paste("index_4", 1865, 547);
         Paste("current_avatar_threshold", 1739, 356);
-        if (vision.Inspect(frame, true) is not { ActiveSlot: 1, CoOp: false, Team.Length: 4 })
+        if (vision.Inspect(frame, true) is not { ActiveSlot: 1, CoOp: false, Team.Length: 4, SlotGap: 96 })
             throw new InvalidOperationException("未识别到四人队伍及第二位出战角色。");
         using var scaled = new Mat();
         Cv2.Resize(frame, scaled, new Size(1280, 800), interpolation: InterpolationFlags.Area);
@@ -230,6 +232,13 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
         Paste("1p", 120, 84);
         if (vision.Inspect(frame, false) is not { CoOp: true })
             throw new InvalidOperationException("未识别到联机标记。");
+
+        // 四人联机时只有右侧的 P 可见，不能依赖左上角的 1P 标记。
+        frame.SetTo(Scalar.All(20));
+        Paste("paimon_menu", 18, 16);
+        Paste("p", 1860, 420);
+        if (vision.Inspect(frame, false) is not { CoOp: true })
+            throw new InvalidOperationException("未识别到队伍右侧的联机标记。");
 
         // 16:10 实机画面中的编号间距约 92 像素。第四位出战时仍应正确拟合队伍。
         const int top = 386;
@@ -242,7 +251,7 @@ internal sealed class SkillCooldownVision(string assets, string recognition) : I
         Paste("current_avatar_threshold", 1739, top + 3 * gap + 2);
         Cv2.Resize(frame, scaled, new Size(1440, 900), interpolation: InterpolationFlags.Area);
         var switched = vision.Inspect(scaled, false);
-        if (switched is not { ActiveSlot: 3, CoOp: false, OffsetY: > 124 and < 130 })
+        if (switched is not { ActiveSlot: 3, CoOp: false, OffsetY: > 124 and < 130, SlotGap: > 91 and < 93 })
             throw new InvalidOperationException($"缩小后的 16:10 队伍槽位或第四位出战标识识别错误：{switched}。");
         using var lastSlot = new Mat(frame, new Rect(1720, top + 3 * gap, 165, 24));
         lastSlot.SetTo(Scalar.All(20));

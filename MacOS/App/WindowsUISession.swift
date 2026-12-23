@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class WindowsUISession {
     enum Dialog: String, Identifiable {
-        case routes, routeSettings, scripts, dispatcher
+        case routes, routeSettings, scripts, dispatcher, redeem, keyMacros
         var id: String { rawValue }
     }
 
@@ -33,6 +33,10 @@ final class WindowsUISession {
     }
 
     let model: GameProbeModel
+    /// 持有独立的本地模板编辑窗口，切换设置页时不丢失选区。
+    @ObservationIgnored private let templateEditor = RecognitionTemplateEditor()
+    /// 从开发者功能跳转时定位到游戏截图快捷键。
+    var shortcutTarget: String?
     private let openCapturePicker: (CaptureWindowPicker.Purpose) -> Void
     private let openPickRules: (PickNameFilter.Mode) -> Void
     private let openMapMaskSettings: (() -> Void)?
@@ -101,6 +105,12 @@ final class WindowsUISession {
 
     func value(_ binding: String?, page: String) -> String? {
         guard let binding else { return nil }
+        if let option = DebugScreenshotSettings.Option(rawValue: binding) {
+            return String(model.debugScreenshots[option])
+        }
+        if let option = MaskWindowSettings.Option(rawValue: binding) {
+            return String(model.maskWindow[option])
+        }
         if page == "MusicPage", let value = musicValue(binding) {
             return value
         }
@@ -112,9 +122,22 @@ final class WindowsUISession {
             if let value = storyDiagnosticValue(binding) { return value }
         }
         switch binding {
-        case "IsTriggerButtonChecked", "TaskDispatcherEnabled": return String(model.captureStarted)
+        case "TcgModeDescription":
+            // 折叠卡片也显示当前是否可以对局，切换模式不必重新加载页面。
+            return model.controllerMode.enabled ? "在原神手柄模式下自动进行一场对局。" : "自动对局已禁用，请在首页开启「手柄模式」。"
+        case "GameScreenshotShortcutText":
+            let key = model.storyShortcuts.label(for: .gameScreenshot)
+            return key == "未设置" ? "绑定快捷键" : "更改快捷键 · \(key)"
+        case "GameScreenshotDirectory", "RewardScreenshotDirectory":
+            let folder: DebugScreenshotFolder = binding == "GameScreenshotDirectory" ? .game : .reward
+            let path = model.debugScreenshots.location(for: folder).path
+            return (path as NSString).abbreviatingWithTildeInPath
+        // 进门期间截图器尚未绑定，首页也应能立即停止等待。
+        case "IsTriggerButtonChecked": return String(model.captureStarted || model.gameEntryState.active)
+        case "TaskDispatcherEnabled": return String(model.captureStarted)
         case "CanManuallyAttachCapture": return String(model.canStartCapture)
         case "Config.AutoPickConfig.Enabled": return String(model.autoPickEnabled)
+        case "Config.AutoRedeemCodeConfig.ClipboardListenerEnabled": return String(model.redemption.listen)
         case "Config.QuickTeleportConfig.Enabled": return String(model.quickTeleportSettings.enabled)
         case "Config.QuickTeleportConfig.HotkeyTpEnabled": return String(model.quickTeleportSettings.requiresHeldShortcut)
         case "QuickTeleportHoldShortcutText":
@@ -124,13 +147,20 @@ final class WindowsUISession {
         case "Config.MapMaskConfig.MiniMapMaskEnabled": return String(model.mapMask.miniMapEnabled)
         case "MapMaskStatusText":
             let mask = model.mapMask
-            if !mask.enabled { return "在大地图上显示所选点位" }
+            if !mask.enabled { return "显示地图点位、小地图方位和攻略视频中的主播位置" }
+            // 即使方位或主播图层已开启，也要单独提示遮罩总开关和点位数据问题。
+            if !model.maskWindow[.enabled] { return "请在「设置 → 软件设置」开启「启用遮罩窗口」" }
             if mask.loading { return "正在加载地图点位…" }
             if mask.issue != nil { return "地图点位加载失败，可在「地图点位设置」重试" }
-            if mask.selected.isEmpty { return "请在「地图点位设置」选择要显示的点位" }
+            if mask.selected.isEmpty && (mask.miniMapEnabled || !mask.needsMiniMapHUD) {
+                return "请在「地图点位设置」选择要显示的点位"
+            }
+            if mask.needsMiniMapHUD {
+                let layers = [mask.compassEnabled ? "东南西北" : nil, mask.guideEnabled ? "主播位置" : nil]
+                return "小地图 · " + layers.compactMap { $0 }.joined(separator: "、")
+            }
             return "在大地图上显示所选点位（\(mask.selected.count) 类）"
         case "Config.AutoPickConfig.OcrEngine": return model.pickOCREngine.label
-        case "InferenceRuntimeStatusText": return "Apple Vision"
         case "Config.CaptureMode", "Config.GameCaptureConfig.CaptureMode": return "ScreenCaptureKit"
         case "Config.AutoPickConfig.PickKey": return model.autoPickKey
         case "Config.AutoMusicGameConfig.MustCanorusLevel": return String(model.musicAlbumSettings.mustCanorus)
@@ -138,12 +168,13 @@ final class WindowsUISession {
         case "GameAvailabilityText": return model.gameAvailabilityText
         case "Config.TriggerInterval": return String(model.triggerInterval)
         case "Config.GenshinStartConfig.LinkedStartEnabled": return String(model.linkedStartEnabled)
+        case "Config.GenshinStartConfig.AutoEnterGameEnabled": return String(model.autoEnterGameEnabled)
         case "GenshinInstallStatusText": return model.genshinInstallStatusText
         case "ShowGenshinDetectButton": return String(model.showsGenshinDetectButton)
         case "IsBlacklistAutoPickMode": return String(model.pickFilterMode == .blacklist)
         case "IsWhitelistAutoPickMode": return String(model.pickFilterMode == .whitelist)
-        case "IsChildSessionEntryVisible", "IsPrimary", "IsRoot": return "true"
-        case "IsWebViewInstance", "IsCloudWebEntryVisible", "IsDrawerOpen", "DrawerVm.IsDrawerOpen": return "false"
+        case "IsPrimary", "IsRoot": return "true"
+        case "IsWebViewInstance", "IsDrawerOpen", "DrawerVm.IsDrawerOpen": return "false"
         case "SelectedScriptGroup", "SelectedScriptGroup.Name": return selectedGroup?.name
         case "HasSelectedRun": return String(selectedRecord != nil)
         case "HasRuns", "HasAnyRuns": return String(!model.maps.records.isEmpty)
@@ -187,15 +218,27 @@ final class WindowsUISession {
     }
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
+        if let path, let option = DebugScreenshotSettings.Option(rawValue: path) {
+            return Binding(get: { self.model.debugScreenshots[option] },
+                           set: { self.model.setDebugScreenshot(option, enabled: $0) })
+        }
+        if let path, let option = MaskWindowSettings.Option(rawValue: path) {
+            return Binding(get: { self.model.maskWindow[option] },
+                           set: { self.model.setMaskWindow(option, enabled: $0) })
+        }
         if let key = AutoStorySettings.Key(binding: path) {
             return Binding(get: { self.model.storySettings.enabled(key) },
                            set: { self.model.setStorySetting(key, value: String($0)) })
         }
         switch path {
+        case "Config.AutoRedeemCodeConfig.ClipboardListenerEnabled":
+            return Binding(get: { self.model.redemption.listen }, set: { self.model.redemption.listen = $0 })
         case "ViewModel.UseBackgroundInput":
             return Binding(get: { self.musicUsesBackgroundInput }, set: { self.musicUsesBackgroundInput = $0 })
         case "Config.GenshinStartConfig.LinkedStartEnabled":
             return Binding(get: { self.model.linkedStartEnabled }, set: { self.model.linkedStartEnabled = $0 })
+        case "Config.GenshinStartConfig.AutoEnterGameEnabled":
+            return Binding(get: { self.model.autoEnterGameEnabled }, set: { self.model.autoEnterGameEnabled = $0 })
         case "Config.AutoPickConfig.Enabled":
             return Binding(get: { self.model.autoPickEnabled }, set: { self.model.setAutoPickEnabled($0) })
         case "Config.QuickTeleportConfig.Enabled":
@@ -239,11 +282,35 @@ final class WindowsUISession {
         case "StartTriggerCommand" where model.canStartCapture:
             return model.startCapture
         case "StopTriggerCommand":
+            if model.gameEntryState.active { return model.stopGameEntry }
             return model.stopCapture
         case "ToggleVoiceDiagnosticRecordingCommand" where page == "TriggerSettingsPage":
             return model.storyAudio.toggleRecording
+        case "GoToKeyMacroPageCommand" where page == "MacroSettingsPage":
+            return { self.dialog = .keyMacros }
         case "GoToHotKeyPageCommand" where page == "TriggerSettingsPage":
             return { self.selectedPage = "HotKeyPage" }
+        case "GoToHotKeyPageCommand" where page == "CommonSettingsPage":
+            return {
+                self.shortcutTarget = AutoStoryShortcuts.Item.gameScreenshot.id
+                self.selectedPage = "HotKeyPage"
+            }
+        case "OpenRecognitionTemplateEditorFromImageCommand" where page == "CommonSettingsPage":
+            return {
+                self.templateEditor.chooseImage(in: self.model.debugScreenshots.location(for: .game))
+            }
+        case "GoToFolderCommand" where page == "CommonSettingsPage":
+            return { self.model.openDebugFolder(.game) }
+        case "GoToRewardRecognitionFolderCommand" where page == "CommonSettingsPage":
+            return { self.model.openDebugFolder(.reward) }
+        case "ChooseGameScreenshotDirectoryCommand" where page == "CommonSettingsPage":
+            return { self.model.chooseDebugFolder(.game) }
+        case "ChooseRewardScreenshotDirectoryCommand" where page == "CommonSettingsPage":
+            return { self.model.chooseDebugFolder(.reward) }
+        case "ResetGameScreenshotDirectoryCommand" where page == "CommonSettingsPage":
+            return { self.model.setDebugFolder(.game, directory: nil) }
+        case "ResetRewardScreenshotDirectoryCommand" where page == "CommonSettingsPage":
+            return { self.model.setDebugFolder(.reward, directory: nil) }
         case "EditSkillCdConfigCommand" where page == "TriggerSettingsPage":
             return openSkillCooldownRules
         case "OpenMapMaskSettingsCommand" where page == "TriggerSettingsPage":

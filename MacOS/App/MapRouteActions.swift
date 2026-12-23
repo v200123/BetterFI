@@ -43,8 +43,7 @@ enum MapRouteActions {
                 _ = try MapCombatCommands.parse(script)
             }
             if options.actionSlot(for: point.action) == 0,
-               ["nahida_collect", "linnea_mining", "hydro_collect", "electro_collect", "anemo_collect",
-                "pyro_collect", "mining", "pick_up_collect"].contains(point.action) {
+               ["nahida_collect", "linnea_mining", "pick_up_collect"].contains(point.action) {
                 throw MapRouteError("\(prefix)使用「\(title(point.action))」。请先在运行设置中指定对应角色槽位。")
             }
         }

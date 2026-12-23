@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 快捷键页中已接入的实时触发设置项。
+/// 快捷键页中已接入的实时触发与游戏截图设置项。
 struct AutoStoryShortcutPage: View {
     let shortcuts: AutoStoryShortcuts
     let theme: FluentTheme
@@ -15,8 +15,18 @@ struct AutoStoryShortcutPage: View {
                 ForEach(AutoStoryShortcuts.Item.allCases) { item in
                     if item != .story { Divider() }
                     HStack(spacing: 12) {
-                        Text(item.title)
-                        Spacer()
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                            if item == .gameScreenshot {
+                                Text(shortcuts.screenshotEnabled
+                                     ? "连接原神截图器后，按一次保存一张游戏画面。"
+                                     : "请在「设置 → 开发者功能」中开启「启用保存截图功能」。")
+                                    .font(fluentFont(12))
+                                    .foregroundStyle(theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 0)
                         Button(shortcuts.editing == item ? "等待输入…" : shortcuts.label(for: item)) {
                             shortcuts.edit(item)
                         }
@@ -29,6 +39,7 @@ struct AutoStoryShortcutPage: View {
                             .accessibilityLabel("清除\(item.title)")
                     }
                     .padding(12)
+                    .id(item.id)
                 }
             }
             .background {

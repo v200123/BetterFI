@@ -7,6 +7,38 @@ using OpenCvSharp;
 
 try
 {
+    // 逐步出牌只读取本帧，不装载策略，也不接收值守建议。
+    if (args is ["--tcg-observe", var observationAssets])
+        return TcgObservation.Run(observationAssets);
+
+    // 每个七圣任务独享策略游标和当前帧证据。识别器不持有控制游戏的权限。
+    if (args is ["--tcg-duel", var duelAssets, var duelStrategy])
+        return TcgDuelSession.Run(duelAssets, duelStrategy);
+
+    // 辅助牌只能由主程序明确启用。旧版参数仍采用原来的技能策略。
+    if (args is ["--tcg-duel", var supportAssets, var supportStrategy, "--support"])
+        return TcgDuelSession.Run(supportAssets, supportStrategy, support: true);
+
+    if (args is ["--tcg-duel-replay", var supportRoot, var supportPlan, "--support", .. var supportFrames])
+        return TcgDuelSession.Run(supportRoot, supportPlan, supportFrames, support: true);
+
+    if (args is ["--tcg-duel-replay", var duelRoot, var planFile, .. var frames])
+        return TcgDuelSession.Run(duelRoot, planFile, frames);
+
+    // 七圣召唤只接受本地文件，不启动截图器或发送输入。
+    if (args is ["--tcg-offline", var tcgDirectory, var strategy, .. var files])
+        return TcgVision.Inspect(tcgDirectory, strategy, files);
+
+    // 低分辨率回归单独运行，避免影响正常预览的坐标和原始输入。
+    if (args is ["--tcg-replay-720p", var replayDirectory, var replayStrategy, .. var replayFiles])
+        return TcgVision.Inspect(replayDirectory, replayStrategy, replayFiles, limitTo720p: true);
+
+    if (args is ["--tcg-self-test", var tcgTestDirectory])
+    {
+        TcgChecks.Run(tcgTestDirectory);
+        return 0;
+    }
+
     if (args is ["--story-stream", var storyAssets])
         return AutoStoryVision.Run(storyAssets);
 

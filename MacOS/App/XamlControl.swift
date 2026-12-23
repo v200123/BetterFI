@@ -179,7 +179,17 @@ struct XamlControl: View {
         case "TextBox", "PasswordBox", "NumberBox", "RichTextBox", "AutoSuggestBox": field(options)
         case "ComboBox", "MultiSelectComboBox", "CascadeSelector", "ComboBoxWithPopup": combo(options)
         case "TabControl": tabs(options)
+        case "ControllerModeControl":
+            ControllerModeControl(enabled: Binding(get: { session.model.controllerMode.enabled },
+                                                   set: session.model.setControllerModeEnabled),
+                                  layout: session.model.controllerLayout, locked: session.model.controllerModeLocked,
+                                  theme: theme)
+        case "ControllerSettingsControl": controllerSettings
+        case "ExternalAccessControl": ExternalAccessControl(service: session.model.externalAccess, theme: theme)
         case "PickFrameRateControl": PickFrameRateControl(model: session.model, theme: theme)
+        case "GuideMapControl": GuideMapControl(model: session.model.mapMask)
+        case "StoryAdvanceControl": StoryAdvanceControl(settings: session.model.storySettings)
+        case "TcgOfflineControls": TcgOfflineControls(model: session.model)
         case "Slider": slider(options)
         case "ProgressBar", "ProgressRing": progress(options)
         case "ListView", "TreeListView", "ListBox", "ItemsControl", "DataGrid", "TreeView": list(options)

@@ -13,9 +13,21 @@ struct WindowsPageView: View {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
                                                 theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
-                if name == "HotKeyPage" {
+                if name == "NotificationSettingsPage" {
                     FluentScrollView {
-                        AutoStoryShortcutPage(shortcuts: session.model.storyShortcuts, theme: theme)
+                        NotificationSettingsPage(service: session.model.notifications, theme: theme)
+                    }
+                } else if name == "HotKeyPage" {
+                    ScrollViewReader { reader in
+                        FluentScrollView {
+                            AutoStoryShortcutPage(shortcuts: session.model.storyShortcuts, theme: theme)
+                        }
+                        .onAppear {
+                            if let target = session.shortcutTarget {
+                                reader.scrollTo(target, anchor: .center)
+                                session.shortcutTarget = nil
+                            }
+                        }
                     }
                 } else if document.name == "Page" {
                     FluentScrollView {

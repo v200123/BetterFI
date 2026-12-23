@@ -1,0 +1,321 @@
+{
+  "strategy": "8.*.txt",
+  "frames": [
+    {
+      "file": "k1",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/12/01/121452130/fbdb83729991f2488d6ee6b8942c3fc3_7726871848300134817.jpg",
+      "source": "https://www.hoyolab.com/article/35297003",
+      "sha256": "b9dcc4b931763ea3ff6687dfe10483326f877ffb88ad84406051137c367e28d1",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["hydro"], "activeIndex": 3, "defeated": []}
+    },
+    {
+      "file": "k2",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/08/18/121452130/23200b3d613229604a0fbabc62fa7efc_5881285758880162029.jpg",
+      "source": "https://www.hoyolab.com/article/32253919",
+      "sha256": "ff2ee933d34fee3516145191e3ff59b9dbfd4631485748d3bd7065bd6d5a587b",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["pyro", "pyro", "hydro"], "activeIndex": 3, "defeated": []}
+    },
+    {
+      "file": "k3",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/08/19/121452130/7669a7f47140bfe2404b81bd8e3d3961_3932804109214905992.jpg",
+      "source": "https://www.hoyolab.com/article/32282948",
+      "sha256": "73ac2871a0b1a9a2b67b0e25a8f4929d918b02db3556de1f87728955441be830",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "pyro", "pyro", "electro", "cryo", "hydro"], "activeIndex": 2, "defeated": []}
+    },
+    {
+      "file": "k5",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2022/12/14/19430227/d7eb52c2f5c1c1a595e7f56556c6e823_605413122697204887.jpg?x-oss-process=image%2Fresize%2Cs_1000%2Fquality%2Cq_80%2Fauto-orient%2C0%2Finterlace%2C1%2Fformat%2Cjpg",
+      "source": "https://www.hoyolab.com/article/14367021",
+      "sha256": "536242df06c432e281cf356c7d727f8ab653846d4fdc9a85fc82d800d272836b",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "electro"]},
+      "note": "左侧角色攻击特效遮挡，卡框倾斜，只判回合和行动骰。"
+    },
+    {
+      "file": "k10",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/09/16/121452130/1db911277e7043456b8636de5507a4c2_1838825895362241976.jpg",
+      "source": "https://www.hoyolab.com/article/33337790",
+      "sha256": "27b552947a79f3a8ebc67737727a8b4c033ec91bbe071b5cf10e0e6bfdbbb899",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["cryo", "cryo", "dendro", "electro", "electro", "anemo"], "activeIndex": 1, "defeated": []}
+    },
+    {
+      "file": "o3",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2026/01/12/121452130/280f62198a007faecf034cbcc7593737_4398170792465075337.webp",
+      "source": "https://www.hoyolab.com/article/43197518",
+      "sha256": "2a53714533ea8fd04f608d93da56dbc0fd7acffa8a9083b8c6c69b1b0b169658",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "electro", "dendro"], "activeIndex": 1, "defeated": [3]}
+    },
+    {
+      "file": "o9",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/07/18/121452130/8fd6b8b41e5d9aa216c9f0a004b1114a_2984018581883555226.jpg",
+      "source": "https://www.hoyolab.com/article/31169945",
+      "sha256": "542383229813c1e562d6c15f7c28d61bfc40e39b4b641784c96a125b2f2ba150",
+      "expected": {"phase": "myAction", "reroll": null, "dice": [], "activeIndex": 3, "defeated": []}
+    },
+    {
+      "file": "pub30",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/07/18/121452130/8e9c760b6c4497008d2f615f38a11c0c_2018603238247398883.jpg",
+      "source": "https://www.hoyolab.com/article/31169945",
+      "sha256": "86a164bcd94cfc958dcd4941437efeea84620a212059398b51b1418d199e00d1",
+      "expected": {"phase": "opponentAction", "reroll": null, "dice": ["omni"], "activeIndex": 2, "defeated": [1, 3]}
+    },
+    {
+      "file": "pub31",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/07/18/121452130/35f0d426fa0755175b46adb322a3ef83_7522902826948416761.jpg",
+      "source": "https://www.hoyolab.com/article/31169945",
+      "sha256": "aa4749ce580536ad3d7510baf9c0d1e236836a5385f1620695b6f3f0ba59747b",
+      "expected": {"phase": "opponentAction", "reroll": null, "dice": ["omni", "omni", "electro", "geo"], "activeIndex": 2, "defeated": []},
+      "note": "对方正在选人，蓝色沙漏可见。"
+    },
+    {
+      "file": "pub33",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/07/18/121452130/ca71fc7a6dc45568a5f9b8661c64e7fe_352772895745657039.jpg",
+      "source": "https://www.hoyolab.com/article/31169945",
+      "sha256": "c8b92a1f20600624217620a1d82a72db05d35af4fc1eaa0e7edbc9710ccca632",
+      "expected": {"phase": "opponentAction", "reroll": null, "dice": ["omni", "omni"], "activeIndex": 3, "defeated": []}
+    },
+    {
+      "file": "d1",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2023/05/12/253116623/3b57f24c325bb19d021846eebd9b03b9_8194135774456200053.jpg",
+      "source": "https://www.hoyolab.com/article/18469900",
+      "sha256": "d09e531230312219eb5c2e2406ba6e363cd4b05683a38eb7e11b86b8562e625c",
+      "expected": {"phase": "roll", "reroll": [2, 3, 4, 5, 6, 7, 8], "dice": ["omni", "pyro", "pyro", "hydro", "dendro", "pyro", "hydro", "anemo"], "rollMarkers": {"focusedDie": 6, "selected": [], "toggle": [2, 3, 4, 5, 6, 7, 8]}},
+      "note": "右下角显示 Y 和 B，白色四角标记焦点。"
+    },
+    {
+      "file": "ae6",
+      "url": "https://i.kinja-img.com/gawker-media/image/upload/c_fill%2Cf_auto%2Cfl_progressive%2Cg_center%2Ch_675%2Cpg_1%2Cq_80%2Cw_1200/fc90f892352466979343d350db1bfabb.jpg",
+      "source": "https://kotaku.com/genshin-impact-genius-invokation-tcg-hoyoverse-cards-1849864121",
+      "sha256": "f07c43c1aa0a505090098e9d697f1e660f293e5af9b7b8f4d5ca8bd32e134622",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "cryo", "cryo", "cryo", "pyro", "pyro", "anemo", "geo"]},
+      "note": "对局中查看手牌遮住下方卡框，不能当成开局换牌。"
+    },
+    {
+      "file": "ori2",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2023/01/10/175639317/5d55f1b242f79c62da627505f08fa0f3_5823685279921227460.jpg",
+      "source": "https://www.hoyolab.com/article/14930456",
+      "sha256": "e7de518f58873966b887e5243aaaa0076729fb2bf6ef8a943fa4366bd46d91e5",
+      "expected": {"phase": "initialHand", "reroll": null}
+    },
+    {
+      "file": "ori3",
+      "url": "https://act-upload.hoyoverse.com/event-ugc-hoyowiki/2025/08/25/271694481/fa1549efa833309b4505b7df8a3ddd48_2742452274982770666.png",
+      "source": "https://wiki.hoyolab.com/pc/genshin/entry/8270?lang=en-us",
+      "sha256": "981b2420c510a84e9cfb678a53a6f3c401311cc19977e9ecc0ec0bf666964c53",
+      "expected": {"phase": "initialHand", "reroll": null},
+      "note": "已选第一张换牌。"
+    },
+    {
+      "file": "ori4",
+      "url": "https://act-upload.hoyoverse.com/event-ugc-hoyowiki/2025/08/25/271694481/4957d444e23ce5ca66e0c69b3c1fdce7_3249544152908845358.png",
+      "source": "https://wiki.hoyolab.com/pc/genshin/entry/8270?lang=es-es",
+      "sha256": "55bf004346483bdb0645f06187051c8c1e6050aa3c755a99ae3ad195600fe4ad",
+      "expected": {"phase": "roll", "reroll": [3, 4, 6, 7, 8], "dice": ["omni", "electro", "pyro", "hydro", "electro", "pyro", "pyro", "dendro"], "rollMarkers": {"focusedDie": null, "selected": [3, 4, 6, 7, 8], "toggle": []}}
+    },
+    {
+      "file": "ori5",
+      "url": "https://upload-bbs.miyoushe.com/upload/2023/01/29/160421771/b9b63bd609362c1eb04a9def7fd64e71_3865173412330346299.png",
+      "source": "https://www.miyoushe.com/ys/article/34973236",
+      "sha256": "3549ffebb9933f6e9eef74b88b73d314739de23c64399e67ef0da393a6d2af11",
+      "expected": {"phase": "opponentAction", "reroll": null, "dice": ["omni", "omni", "omni", "omni", "omni"], "activeIndex": 3, "defeated": []}
+    },
+    {
+      "file": "n10",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2022/12/08/137367388/a5566efa9061c266be12dca59f3ca253_5541833068788755777.png?x-oss-process=image%2Fresize%2Cs_1000%2Fquality%2Cq_80%2Fauto-orient%2C0%2Finterlace%2C1%2Fformat%2Cpng",
+      "source": "https://www.hoyolab.com/article/14236977",
+      "sha256": "b92adfba5baf9e09fb7f1c4c07c0f45849c8be933aa127968551b43923942291",
+      "expected": {"phase": "initialHand", "reroll": null}
+    },
+    {
+      "file": "l0",
+      "url": "https://gamerbraves.sgp1.cdn.digitaloceanspaces.com/2022/12/gitcg_reroll.jpg",
+      "source": "https://www.gamerbraves.com/guide-genshin-impact-understanding-genius-invokation-tcg/",
+      "sha256": "d54978e25379b29c567b4d0174a7fedaba4db28c564f049dc81ef8a3724d6ddb",
+      "expected": {"phase": "roll", "reroll": [2, 3, 4, 5, 6, 7, 8], "dice": ["omni", "anemo", "anemo", "hydro", "anemo", "anemo", "hydro", "dendro"], "rollMarkers": {"focusedDie": null, "selected": [2, 3, 4, 5, 6, 7, 8], "toggle": []}}
+    },
+    {
+      "file": "l2",
+      "url": "https://gamerbraves.sgp1.cdn.digitaloceanspaces.com/2022/12/gitcg_startinghand.jpg",
+      "source": "https://www.gamerbraves.com/guide-genshin-impact-understanding-genius-invokation-tcg/",
+      "sha256": "53d6be3cd257022077d918dd44d8aa78af91daa7be879350c4faa592eced5ecb",
+      "expected": {"phase": "initialHand", "reroll": null},
+      "note": "第 4 张已选，左上角有说明浮层。"
+    },
+    {
+      "file": "1-01.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/1200.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "71f956c3b3a9c2a073c16a884bef42e263114b1823d2480a7de7884ed9d756e6",
+      "expected": {"phase": "initialHand", "reroll": null}
+    },
+    {
+      "file": "1-02.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/1361.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "1c6dc47a42cff3bb91cc4a71e838b5aa168e12d07bd6550768430969aa469ecb",
+      "expected": {"phase": "initialHand", "reroll": null},
+      "note": "第 1 和第 3 张已选，攻略红圈遮挡。"
+    },
+    {
+      "file": "1-03.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/1602.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "96b987dcb9f8d59eb510c2143f19d4235110c17e6e1212d53866025e698b51d6",
+      "expected": {"phase": "characterPick", "reroll": null, "activeIndex": null, "defeated": []}
+    },
+    {
+      "file": "1-05.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/11035.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "36c3bce53d346b2986f96cb16952e68dfdfb9dc86d1042dc65d4e37e07ce9ad3",
+      "expected": {"phase": "roll", "reroll": [2, 3, 5, 6, 7, 8], "dice": ["omni", "cryo", "pyro", "electro", "cryo", "pyro", "anemo", "geo"], "rollMarkers": {"focusedDie": null, "selected": [], "toggle": [2, 3, 5, 6, 7, 8]}}
+    },
+    {
+      "file": "1-06.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/11196.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "738cf31097f2bb22ac8bcbda8046c856a5108dda8c4bfd4ed4724ac03cb75b12",
+      "expected": {"phase": "roll", "reroll": [2, 3, 5, 6, 7, 8], "dice": ["omni", "cryo", "pyro", "electro", "cryo", "pyro", "anemo", "geo"], "rollMarkers": {"focusedDie": null, "selected": [4, 7, 8], "toggle": [2, 3, 4, 5, 6]}}
+    },
+    {
+      "file": "1-12.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/12506.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "1fe8e50638f133dedd119025ebadc2ff47922b5497c160b3394ba4a5c40a472e",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "omni", "cryo", "cryo", "cryo", "cryo", "pyro", "pyro"], "activeIndex": 1, "defeated": []}
+    },
+    {
+      "file": "1-19.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/13972.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "519535b9e38d0de86993dc7da036de76ec78757bc8d0b26ecb30f79b413e2be6",
+      "expected": {"phase": "endPhase", "reroll": null},
+      "note": "双方处于结束阶段，伤害数字遮挡中间角色。"
+    },
+    {
+      "file": "1-27.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/15659.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "880d015f162dc67f2b9408fab25b546bb9971567ee3e196230bf853bf206150f",
+      "expected": {"phase": "characterTakenOut", "reroll": null, "defeated": [1]},
+      "note": "1 号阵亡，2 号待确认。此阶段不输出行动骰。"
+    },
+    {
+      "file": "07.jpg",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/07/31/121452130/3d25be4d7e6dec939209b5ee1efad340_107085978061422570.jpg",
+      "source": "https://www.hoyolab.com/article/31625757",
+      "sha256": "3a15a1acb0ca4add7be635be5b25094db3cdb416e0c46b6b882ae99fdc413d07",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["dendro", "cryo", "hydro", "anemo"], "activeIndex": 1, "defeated": []}
+    },
+    {
+      "file": "11.jpg",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2024/09/19/121452130/224862546df0583fa00f8e8648ee1460_3613475749871589989.jpg",
+      "source": "https://www.hoyolab.com/article/33448621",
+      "sha256": "b60911d2f056c35cf7a13e57028c859cf5231a288cc127fd26b0d70e2f05f69c",
+      "expected": {"phase": "myAction", "reroll": null, "dice": ["omni", "omni", "electro", "pyro", "geo"], "activeIndex": 2, "defeated": [1]}
+    },
+    {
+      "file": "1-17.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/13544.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "6b1f4201d8ea16cd2ce88a4a56fb8bd88f251ca78e9cf9705ffa73c8e3e10b4d",
+      "expected": {"phase": "elementalTuning", "reroll": null},
+      "note": "中文调和界面，草元素骰转为火元素骰。"
+    },
+    {
+      "file": "pub9",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2022/12/08/137367388/1bc2dd7d55c1fb4aef98b01e50bf3ce2_8874345179309444396.png",
+      "source": "https://www.hoyolab.com/article/14236977",
+      "sha256": "2fdc2bb4e81cd92df4f3c60dd322ab79d859d413561aef2d036f8acaecb1290a",
+      "expected": {"phase": "elementalTuning", "reroll": null},
+      "note": "英文调和界面，岩元素骰转为火元素骰。"
+    },
+    {
+      "file": "d6",
+      "url": "https://images.mein-mmo.de/medien/2022/11/Genshin-Impact-Kartenspiel-Wuerfel.jpg",
+      "source": "https://mein-mmo.de/en/genshin-impact-brings-new-multiplayer-soon-you-will-be-able-to-defeat-friends-in-duels%2C913889/",
+      "sha256": "0b017cc3e116c595e4e99bbab384a532289c27bd80f9c7e84e22fd630188f634",
+      "expected": {"phase": "partialRoll", "reroll": null},
+      "note": "上排第 4 枚骰子高光过强，不能可靠判定全部骰面，不应建议重投。"
+    },
+    {
+      "file": "i8",
+      "url": "https://media.9game.cn/gamebase/ieu-gdc-pre-process/images/20221218/5/5/56038088c684997bf59deebc0bd64097.jpg",
+      "source": "https://www.9game.cn/yuanshen/7324782.html",
+      "sha256": "f7c902b003bac56dd6e604b16ca83eff9899c0778d0d0b65979cce753ab49a60",
+      "expected": {"phase": "endPhase", "reroll": null},
+      "note": "回合结算，画面中央显示结束阶段。"
+    },
+    {
+      "file": "p1",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2023/05/12/253116623/18c1a4999db0048304580848baa105c5_1977778352884715411.jpg",
+      "source": "https://www.hoyolab.com/article/18469900",
+      "sha256": "239d7abf09fcaa675ee330de72d9fd058345d03a1692bded6dab7b680ef0f4c7",
+      "expected": {"phase": "victory", "opening": null, "reroll": null},
+      "note": "日文「対戦勝利」及手柄 A 退出提示。对局已结束，不能选首发或重投。"
+    },
+    {
+      "file": "p4",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2023/12/24/112039124/02f67fe2d1d44bca1f51fa177c2d18ff_4528245470765301847.jpg?x-oss-process=image%2Fresize%2Cs_1000%2Fauto-orient%2C0%2Finterlace%2C1%2Fformat%2Cwebp%2Fquality%2Cq_80",
+      "source": "https://www.hoyolab.com/article/23808446",
+      "sha256": "49ea34552fc807db8562f74e62ee7494f06851888434c6bcf8cd39c4799c29c1",
+      "expected": {"phase": "unknown", "opening": null, "reroll": null, "activeIndex": 2},
+      "note": "日文台词气泡与手柄 LB 提示。己方 2 号已出战，右侧只有 4 枚行动骰，缺乏回合操作标记，无法确定当前行动方。"
+    },
+    {
+      "file": "d5",
+      "url": "https://cdn-ak.f.st-hatena.com/images/fotolife/e/eruakuburogu223/20221209/20221209160329.png",
+      "source": "https://eruakudiary.hatenablog.com/entry/2022/12/09/165316",
+      "sha256": "5cc68d8a366fc3a41adb465c61902ecadfd085349f9bb46ed883a01d181e86e1",
+      "expected": {"phase": "rollStart", "opening": null, "reroll": null},
+      "note": "日文「ロールフェーズ」横幅，双方已有出战角色。尚无可选择的骰子或重投确认按钮。"
+    },
+    {
+      "file": "n0",
+      "url": "https://upload-os-bbs.hoyolab.com/upload/2022/12/10/253023770/03a6d56186bccfc72413662d80ba554c_4319761788319105697.jpg?x-oss-process=image%2Fresize%2Cs_1000%2Fquality%2Cq_80%2Fauto-orient%2C0%2Finterlace%2C1%2Fformat%2Cjpg",
+      "source": "https://www.hoyolab.com/article/14295315",
+      "sha256": "a0ddee36a110eb38622b5017d77b0b4c7148c4384498ac07a543f6fe9512d00f",
+      "expected": {"phase": "characterPick", "reroll": null, "activeIndex": null, "defeated": []},
+      "note": "英文「You start first」「Set Active Character」。三张满血角色卡同高发光，尚未出战。可判定选人，尚无骰面。截图为迪卢克、凯亚、砂糖，与 8 号策略阵容不符，不能据此认定 1 号是雷神。"
+    },
+    {
+      "file": "1-04.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/1763.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "cd5ebbd676d9fef2b0474439bf6ca28ea8942ae0c4f732ee8d8f1004ecfa6d2f",
+      "expected": {"phase": "unknown", "opening": null, "reroll": null, "activeIndex": 1},
+      "note": "1 号迪卢克已抬起，左上展开技能详情，两边均有出战角色。没有待选首发或重投提示。"
+    },
+    {
+      "file": "1-14.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/12917.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "a85087113c21ed45b0a01b5b0cb673db6f7f35cf12e21228dc79737a89b55b88",
+      "expected": {"phase": "characterSwitch", "opening": null, "reroll": null},
+      "note": "1 号仍有 9 血，2 号已勾选，右侧标出切换花费 1 枚骰子。为局内主动换人，不能按首发、阵亡替补或重投处理。"
+    },
+    {
+      "file": "1-21.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/14331.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "e520ba7237f877644c8ba603a4165cf4f54adba08b775e75b7d7a542634e852b",
+      "expected": {"phase": "opponentFirst", "opening": null, "reroll": null},
+      "note": "中央蓝色蒙层提示「对方先手」「回合 3」。此时没有选人或重投控件。"
+    },
+    {
+      "file": "1-28.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/15918.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "71cb0ed75a996a3b9344b145f6022baebdd3bb1405e06edc8ac9295554ed1048",
+      "expected": {"phase": "artifactTarget", "opening": null, "reroll": null},
+      "note": "1 号已阵亡，2、3 号高亮。横幅明确要求选择圣遗物装备对象，右侧为行动骰。不能把高亮误当成首发或替补选择。"
+    },
+    {
+      "file": "1-35.jpg",
+      "url": "https://img1.gamersky.com/image2022/12/20221207_syj_380_20/17582.jpg",
+      "source": "https://www.gamersky.com/handbook/202212/1545250.shtml",
+      "sha256": "48f808f68de1fbec4cc7bcea6837919e80246b48da149814528e93a6d801a418",
+      "expected": {"phase": "victory", "opening": null, "reroll": null},
+      "note": "中文「对局胜利」覆盖模糊棋盘。本局已结束，尚未显示退出按钮。"
+    }
+  ]
+}

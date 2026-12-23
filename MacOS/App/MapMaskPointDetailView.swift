@@ -1,5 +1,57 @@
 import SwiftUI
 
+/// 多个图标互相遮挡时，先选定具体点位再打开详情或执行隐藏。
+struct MapMaskPointPicker: View {
+    /// 同类点位通过互动地图的编号区分。
+    struct Choice: Identifiable {
+        /// 对应地图服务的点位编号。
+        let id: Int
+        /// 点位所属的采集物或锚点名称。
+        let name: String
+    }
+
+    /// 按当前绘制层级从上到下排列的候选项。
+    let choices: [Choice]
+    /// 右键对应隐藏，左键对应查看。
+    let hide: Bool
+    /// 明确选择后只操作这一个点位。
+    let choose: (Int) -> Void
+    /// 取消本次选择。
+    let close: () -> Void
+
+    /// 在遮罩浮窗内限制长列表的高度。
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(hide ? "选择要隐藏的点位" : "选择要查看的点位").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("取消选择")
+            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(choices) { item in
+                        Button { choose(item.id) } label: {
+                            HStack {
+                                Text(item.name).lineLimit(1)
+                                Spacer()
+                                Text("#\(String(item.id))").monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.regularMaterial, in: .rect(cornerRadius: 10))
+    }
+}
+
 /// 只在主动点选标记后请求单个点位的说明。
 struct MapMaskPointDetailView: View {
     let model: MapMaskModel

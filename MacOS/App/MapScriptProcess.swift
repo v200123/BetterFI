@@ -15,7 +15,8 @@ enum MapScriptProcess {
         let error: String?
     }
 
-    static func run(_ script: URL, gameAPI: MapScriptGameAPI, runRoute: (MapRoute) async throws -> Void, status: (String) -> Void) async throws {
+    static func run(_ script: URL, gameAPI: MapScriptGameAPI, notify: (String, Bool) -> Void,
+                    runRoute: (MapRoute) async throws -> Void, status: (String) -> Void) async throws {
         let granted = script.startAccessingSecurityScopedResource()
         defer { if granted { script.stopAccessingSecurityScopedResource() } }
         let selected = script.resolvingSymlinksInPath().standardizedFileURL
@@ -95,7 +96,7 @@ enum MapScriptProcess {
             if request.command == "error" { throw MapRouteError(request.argument) }
             let reply: Reply
             do {
-                let data = try await execute(request, folder: folder, gameAPI: gameAPI, runRoute: runRoute, status: status)
+                let data = try await execute(request, folder: folder, gameAPI: gameAPI, notify: notify, runRoute: runRoute, status: status)
                 reply = Reply(ok: true, value: data, error: nil)
             } catch is CancellationError {
                 throw CancellationError()
@@ -117,7 +118,8 @@ enum MapScriptProcess {
         }
     }
 
-    private static func execute(_ request: Request, folder: URL, gameAPI: MapScriptGameAPI, runRoute: (MapRoute) async throws -> Void,
+    private static func execute(_ request: Request, folder: URL, gameAPI: MapScriptGameAPI, notify: (String, Bool) -> Void,
+                                runRoute: (MapRoute) async throws -> Void,
                                 status: (String) -> Void) async throws -> String? {
         let argument = request.argument
         if request.command.hasPrefix("game.") {
@@ -149,6 +151,10 @@ enum MapScriptProcess {
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: path.path)) ?? []
             let paths = entries.sorted().map { relative.isEmpty ? $0 : "\(relative)/\($0)" }
             return String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        case "notify", "notifyError":
+            // 不向脚本暴露任何通道配置、凭据或投递结果。
+            notify(argument, request.command == "notifyError")
+            return nil
         case "log":
             status(String(argument.prefix(500)))
             return nil

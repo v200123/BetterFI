@@ -32,7 +32,7 @@ struct BetterFIWindowView: View {
         @Bindable var session = session
 
         VStack(spacing: 0) {
-            FluentTitleBar(source: source?.first("TitleBar"), bridge: window)
+            FluentTitleBar(source: source?.first("TitleBar"), bridge: window, openRedeem: { session.dialog = .redeem })
             HStack(spacing: 0) {
                 if let navigation = WindowsViews.document("MainNavigation") {
                     FluentNavigationPane(source: navigation, selection: $session.selectedPage)
@@ -82,6 +82,11 @@ struct BetterFIWindowView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: session.groupPrompt?.id)
         .task { model.refreshPermissions() }
         .task(id: model.toast?.id) { await dismissToastAfterDelay() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // 仅在用户启用监听且切回本程序时提取候选，绝不自动启动兑换。
+            if session.dialog == nil, session.groupPrompt == nil, model.musicStartBlockReason == nil,
+               model.redemption.importClipboardIfEnabled() { session.dialog = .redeem }
+        }
         .sheet(item: $session.dialog, onDismiss: session.refreshRoutes) { dialog in
             WindowsDialogView(dialog: dialog, theme: theme, session: session)
         }

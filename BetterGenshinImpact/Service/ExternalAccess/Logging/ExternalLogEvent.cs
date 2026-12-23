@@ -53,5 +53,5 @@ public sealed class ExternalLogEvent
     /// 用于服务端过滤的 Serilog 日志级别，不写入外部 JSON。
     /// </summary>
     [JsonIgnore]
-    public required LogEventLevel LevelValue { get; init; }
+    public LogEventLevel LevelValue { get; init; }
 }

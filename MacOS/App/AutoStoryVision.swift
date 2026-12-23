@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Vision
+import os
 
 /// 视觉辅助进程返回的图标位置，使用缩放帧左上角坐标。
 struct AutoStoryBox: Decodable, Hashable, Sendable {
@@ -18,6 +19,16 @@ struct AutoStoryBox: Decodable, Hashable, Sendable {
 /// 自动剧情在当前帧可用的界面信号。
 struct AutoStoryObservation: Decodable, Sendable {
     let talk: Bool
+    let controllerTalk: Bool
+    /// 普通手柄对白依据操作栏和选项状态推进。没有操作栏的黑底叙事单独复核右下角的「继续」。
+    var controllerAdvance: Bool
+    /// 识别进程返回的黑底手柄「继续」候选文字框，旧版进程缺省为空。
+    let controllerContinue: AutoStoryBox?
+    let controllerFocusY: Int?
+    /// 独立于历史选择状态的当前邀约焦点，保留左右列位置。
+    let controllerHangoutFocus: AutoStoryBox?
+    /// 右上角好感度图标可用于限制手柄跳过文字的识别范围。
+    let controllerHangoutHearts: Bool
     let black: Bool
     let interaction: Bool
     let map: Bool
@@ -37,7 +48,9 @@ struct AutoStoryObservation: Decodable, Sendable {
     let goods: [AutoStoryBox]
 
     private enum CodingKeys: String, CodingKey {
-        case talk, black, interaction, map, main, goodsScreen, reward, closePage, characterPopup
+        case talk, controllerTalk, controllerAdvance, controllerContinue, controllerFocusY
+        case controllerHangoutFocus, controllerHangoutHearts
+        case black, interaction, map, main, goodsScreen, reward, closePage, characterPopup
         case triangle, exclamation, skip, confirm, collect, options, hangout, goods
         case repeatExpedition = "repeat"
     }
@@ -101,10 +114,70 @@ actor AutoStoryVision {
         let text: String
     }
 
+    /// 手柄只复用同一页的文字。焦点每次从新帧取，不能随文字一起缓存。
+    private struct ReplyPage {
+        /// 失焦、停止或更换窗口后，旧会话即使画面相似也不能复用。
+        let session: UInt64
+        /// 截图原始尺寸和内容位置，区分窗口与全屏之间的切换。
+        let size: CGSize
+        let content: CGRect
+        /// 完整列表包含服务和橙色标志，任务图标单独记录。
+        let rows: [AutoStoryBox]
+        let taskIcon: AutoStoryBox?
+        /// 始终和提交给 OCR 时的每一行对比，避免逐帧变化累积。
+        let pixels: [Data]
+        /// 模型第一次载入可能耗时数秒。只有完成的结果才开始计时，命中缓存不延长有效期。
+        var readyAt: ContinuousClock.Instant?
+
+        /// 浅色字的实心笔画必须在新旧两帧中相互覆盖。忽略半透明底色和抗锯齿边缘的轻微亮度变化。
+        func matches(_ other: ReplyPage) -> Bool {
+            guard session == other.session, size == other.size, content == other.content,
+                  rows == other.rows, taskIcon == other.taskIcon else { return false }
+            if let readyAt, ContinuousClock.now - readyAt >= .seconds(2) { return false }
+            for (before, after) in zip(pixels, other.pixels) where before != after {
+                guard before.count == after.count else { return false }
+                var ink = 0
+                var changed = 0
+                // 按像素检查而非全行相似度，长句只换末字也要重读。暗字只允许完全一致的图像。
+                for (a, b) in zip(before, after) where max(a, b) >= 185 {
+                    if min(a, b) >= 145 { ink += 1 }
+                    else {
+                        changed += 1
+                        if changed > 2 { return false }
+                    }
+                }
+                if ink < 8 { return false }
+            }
+            return true
+        }
+    }
+
+    /// 同一时间只允许一批普通手柄回复占用文字模型。
+    private var replyTask: Task<Void, Never>?
+    /// 等待识别时只记录原图特征，整批文字读全后才可交给触发器。
+    private var replies: (page: ReplyPage, lines: [String]?)?
+
     private let process = AutoStoryProcess(arguments: ["--story-stream", Bundle.main.resourceURL?
         .appending(path: "AutoStory").path ?? ""])
     private var textCache: [AutoStoryBox: TextCache] = [:]
+    /// 默认设备和 CPU 都无法识别时，普通单行回复可以交给独立的 Paddle 模型。
+    private let textRecognition: StoryTextRecognition
+    /// 仅使用单行识别协议，不占用自动拾取的工作进程和模板状态。
+    private let optionReader = PickPromptRecognizer()
+    /// 两次系统识别都失败后暂时直接使用 Paddle，避免每帧重试。
+    private var retryVisionAfter: ContinuousClock.Instant?
+    /// 只记录识别后端变化，不记录选项文字。
+    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "StoryOCR")
+    /// 首次载入文字模型可能超过帧有效期，单独复核操作文字，始终只保留一项任务。
+    private var continueTask: Task<Void, Never>?
+    /// 只在当前黑底叙事的文字图像完全一致时复用结果。
+    private var continueCache: (pixels: Data, allowed: Bool)?
     private let colors = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    /// 测试可替换系统请求的执行入口，真实的图标、文字模型和后续判定保持不变。
+    init(textRecognition: StoryTextRecognition = StoryTextRecognition()) {
+        self.textRecognition = textRecognition
+    }
 
     /// 在用户切回游戏前启动持久识别进程并加载首批模板。
     func warmUp() async {
@@ -137,13 +210,110 @@ actor AutoStoryVision {
             return true
         }
         guard encoded else { return nil }
-        let reply = try await process.request(AutoStoryObservation.self, payload: message)
+        var reply = try await process.request(AutoStoryObservation.self, payload: message)
+        // 只在独立的黑底叙事候选帧中识别操作文字。普通手柄对白和回复不增加 OCR 开销。
+        if let prompt = reply.controllerContinue {
+            let transform = CGAffineTransform(scaleX: CGFloat(image.width) / size.width,
+                                              y: CGFloat(image.height) / size.height)
+            let rect = prompt.rect.applying(transform).integral
+            reply.controllerAdvance = false
+            if let crop = image.cropping(to: rect) {
+                reply.controllerAdvance = canContinue(crop)
+            }
+        } else if continueTask != nil || continueCache != nil {
+            clearContinue()
+        }
         if reply.options.isEmpty && reply.hangout.isEmpty { textCache.removeAll() }
+        if !reply.controllerTalk || reply.options.isEmpty || !reply.hangout.isEmpty || reply.controllerHangoutHearts {
+            clearReplies()
+        }
         return Frame(observation: reply, image: image, size: size, content: cropped.rectangle)
     }
 
+    /// 识别任务不持有按键权限。文字变化时只允许后续新帧使用对应图像的识别结果。
+    private func canContinue(_ crop: CGImage) -> Bool {
+        guard let pixels = fingerprint(crop) else { return false }
+        if let cached = continueCache, cached.pixels == pixels { return cached.allowed }
+        guard continueTask == nil else { return false }
+        continueTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let label = try? self.readContinueLabel(crop)
+            await self.finishContinue(pixels: pixels, label: label)
+        }
+        return false
+    }
+
+    /// 放大后系统可能漏掉很短的提示。仅在没有读到文字时用原尺寸复核，绝不覆盖其他操作提示。
+    nonisolated private func readContinueLabel(_ crop: CGImage) throws -> String {
+        let label = try readLines([crop], footer: true).joined()
+        guard label.isEmpty, !Task.isCancelled else { return label }
+        return try readLines([crop]).joined()
+    }
+
+    /// 若场景已切换，丢弃迟到的结果；系统识别出错时允许下帧重试。
+    private func finishContinue(pixels: Data, label: String?) {
+        guard !Task.isCancelled else { return }
+        continueTask = nil
+        continueCache = label.map { (pixels, Self.isContinueLabel($0)) }
+    }
+
+    /// 离开黑底叙事后不沿用上一个画面的推进许可。
+    private func clearContinue() {
+        continueTask?.cancel()
+        continueTask = nil
+        continueCache = nil
+    }
+
+    /// 按键图标已由识别进程排除。只接受完整的继续提示，排除继续挑战、确认、取消等操作。
+    nonisolated static func isContinueLabel(_ text: String) -> Bool {
+        let label = AutoHangoutRoute.normalize(text).lowercased()
+        return ["继续", "繼續", "continue", "続ける"].contains(label)
+    }
+
+    /// 全屏下文字识别可能比画面有效期长。只提交识别，不等待模型，更不在异步回调中按键。
+    func controllerOptions(in frame: Frame, session: UInt64) -> [Option]? {
+        let rows = frame.observation.options.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
+        guard !rows.isEmpty else { clearReplies(); return [] }
+        let size = CGSize(width: frame.image.width, height: frame.image.height)
+        let transform = CGAffineTransform(scaleX: size.width / frame.size.width, y: size.height / frame.size.height)
+        var crops = [CGImage]()
+        var pixels = [Data]()
+        for row in rows {
+            let rect = row.rect.applying(transform).integral
+            guard let crop = frame.image.cropping(to: rect), crop.width > 8, crop.height > 8,
+                  let sample = fingerprint(crop) else { clearReplies(); return nil }
+            crops.append(crop)
+            pixels.append(sample)
+        }
+        let page = ReplyPage(session: session, size: size, content: frame.content, rows: rows,
+                             taskIcon: frame.observation.exclamation, pixels: pixels)
+        if let replies, replies.page.matches(page) {
+            guard let lines = replies.lines else { return nil }
+            return zip(rows, lines).map { Option(box: $0, text: $1, orange: $0.orange) }
+        }
+
+        // 页已变化时旧结果作废。正在执行的系统请求退出前不堆积后续任务。
+        clearReplies()
+        guard replyTask == nil else { return nil }
+        replies = (page, nil)
+        replyTask = Task(priority: .userInitiated) {
+            defer { replyTask = nil }
+            guard let lines = try? await readOptions(crops, hangout: false), !Task.isCancelled,
+                  lines.count == rows.count else { replies = nil; return }
+            replies?.lines = lines
+            replies?.page.readyAt = .now
+        }
+        return nil
+    }
+
+    /// 取消后由任务自己清空句柄，防止迟到的结果覆盖新列表。
+    private func clearReplies() {
+        replyTask?.cancel()
+        replies = nil
+    }
+
     /// 把变动的选项文字排在同一张小图上，只提交一次 OCR。
-    func options(in frame: Frame, hangout: Bool) throws -> [Option] {
+    func options(in frame: Frame, hangout: Bool) async throws -> [Option] {
         let boxes = (hangout ? frame.observation.hangout : frame.observation.options)
             .sorted { ($0.y, $0.x) < ($1.y, $1.x) }
         let bounds = CGRect(origin: .zero, size: frame.size)
@@ -176,22 +346,73 @@ actor AutoStoryVision {
                 pending.append((box, crop, pixels))
             }
         }
-        let text = try readLines(pending.map(\.crop))
+        guard let text = try await readOptions(pending.map(\.crop), hangout: hangout) else { return [] }
+        try Task.checkCancellation()
         for (item, text) in zip(pending, text) {
             updated[item.box] = TextCache(pixels: item.pixels, text: text)
         }
         return boxes.compactMap { box in
-            if hangout, updated[box] == nil { return nil }
-            return Option(box: box, text: updated[box]?.text ?? "", orange: box.orange)
+            guard let row = updated[box] else { return nil }
+            return Option(box: box, text: row.text, orange: box.orange)
         }
     }
 
-    private func readLines(_ crops: [CGImage]) throws -> [String] {
+    /// 保留每行和气泡的对应关系。缺少任何一条备用结果时都等下一帧，避免绕过暂停词或误选服务。
+    nonisolated private func readOptions(_ crops: [CGImage], hangout: Bool) async throws -> [String]? {
+        // 同步 Vision 请求在识别器之外运行，图标和焦点检测可继续处理新帧。
+        try Task.checkCancellation()
+        guard !crops.isEmpty else { return [] }
+        // 邀约可能有多行文字，不能按单行回复裁剪。
+        if hangout { return try readLines(crops) }
+        var lines = Array(repeating: "", count: crops.count)
+        if await retryVisionAfter.map({ $0 <= .now }) ?? true {
+            do {
+                lines = try readLines(crops)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                await pauseVision()
+            }
+        }
+        // Vision 偶尔只返回部分行。保留有效结果，只复核缺字的行，空结果不能写入缓存。
+        for index in crops.indices where lines[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try Task.checkCancellation()
+            // F 只指定工作进程启动时加载的模板，单行协议不会查找图标或发送按键。
+            let result = try await optionReader.recognizeName(in: crops[index], pickKey: "F")
+            try Task.checkCancellation()
+            guard result.confidence >= 0.65, !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            lines[index] = result.text
+        }
+        return lines
+    }
+
+    /// 切换后端的状态仍由当前识别器串行维护。
+    private func pauseVision() {
+        retryVisionAfter = .now + .seconds(15)
+        Self.logger.notice("系统无法识别剧情选项，暂时切换到本地 Paddle 逐行复核。")
+    }
+
+    /// 手柄的已读跳过提示在底部操作栏，普通的自动播放与确认标志不能触发跳过。
+    func showsControllerSkip(in frame: Frame) throws -> Bool {
+        let image = frame.image
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let footer = CGRect(x: width * 0.53, y: height * 0.895, width: width * 0.32, height: height * 0.085)
+        guard let crop = image.cropping(to: footer.integral) else { return false }
+        let text = try readLines([crop], footer: true).joined()
+        return AutoHangoutRoute.hasSkipPrompt(text)
+    }
+
+    nonisolated private func readLines(_ crops: [CGImage], footer: Bool = false) throws -> [String] {
         guard !crops.isEmpty else { return [] }
         var rows: [CGRect] = []
         var y = 12
         for crop in crops {
-            let width = min(960, crop.width)
+            // 操作栏的字比对话小，低分辨率下放大两倍后再交给 Vision。
+            let width = footer ? min(1280, crop.width * 2) : min(960, crop.width)
             let height = max(1, crop.height * width / crop.width)
             rows.append(CGRect(x: 0, y: y, width: width, height: height))
             y += height + 16
@@ -207,13 +428,7 @@ actor AutoStoryVision {
             context.draw(image, in: CGRect(x: row.minX, y: CGFloat(y) - row.maxY, width: row.width, height: row.height))
         }
         guard let sheet = context.makeImage() else { return Array(repeating: "", count: crops.count) }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        // 与应用已预热的拾取 Vision 语言模型共用配置。
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
-        request.usesLanguageCorrection = true
-        try VNImageRequestHandler(cgImage: sheet, orientation: .up).perform([request])
-        let observations = (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+        let observations = try textRecognition.read(sheet, footer: footer)
         return rows.map { row in
             observations.filter { row.minY <= (1 - $0.boundingBox.midY) * CGFloat(y)
                 && (1 - $0.boundingBox.midY) * CGFloat(y) <= row.maxY }
@@ -222,7 +437,11 @@ actor AutoStoryVision {
     }
 
     func close() async {
+        clearContinue()
+        clearReplies()
         textCache.removeAll()
+        retryVisionAfter = nil
+        await optionReader.close()
         await process.close()
     }
 

@@ -26,7 +26,8 @@ internal sealed class MapRecognitionStream : IDisposable
     [
         "TeleportWaypoint", "StatueOfTheSeven", "Domain", "Domain2", "ObsidianTotemPole",
         "PortableWaypoint", "Mansion", "SubSpaceWaypoint", "NodKraiMeetingPoint", "TabletOfTona",
-        "MarkTransPointMoonTower", "SnezhnayaMeetingPoint", "StygianOnslaught", "TheCatsTail", "Train"
+        "MarkTransPointMoonTower", "SnezhnayaMeetingPoint", "StygianOnslaught", "TheCatsTail", "Train",
+        "Novokitezhgrad"
     ];
     private MapFeatureMatcher? _miniFeatures;
     private MapFeatureMatcher[]? _undergroundFeatures;
@@ -103,6 +104,8 @@ internal sealed class MapRecognitionStream : IDisposable
                 12 => worker.SkillCooldown.Inspect(image, identifyTeam: false),
                 13 => worker.SkillCooldown.Inspect(image, identifyTeam: true),
                 14 => worker.SkillCooldown.ReadNumber(image),
+                16 => worker.FindMapMask(image, showMiniMap: true, locatePoints: false),
+                17 => GuideMapMatcher.Match(image),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -265,7 +268,7 @@ internal sealed class MapRecognitionStream : IDisposable
         var w = frame.Width;
         var h = frame.Height;
         return new MapUi(
-            FindIcon(gray, "MapScaleButton", 22 * s, 370 * s, 62 * s, 350 * s, s, 0.79, true),
+            FindMapControl(gray),
             FindIcon(gray, "MapCloseButton", w - 140 * s, 8 * s, 130 * s, 95 * s, s, 0.78, false),
             FindIcon(gray, "GoTeleport", w - 625 * s, h - 150 * s, 615 * s, 145 * s, s, 0.81, false),
             FindIcon(gray, "MapChoose", w - 560 * s, 0, 280 * s, 90 * s, s, 0.78, false),
@@ -279,7 +282,7 @@ internal sealed class MapRecognitionStream : IDisposable
         using var normalized = NormalizeMapMaskFrame(frame);
         using var gray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
         var (w, h, s) = (gray.Width, gray.Height, gray.Width / 1920d);
-        if (!IsBigMap(gray))
+        if (FindMapControl(gray) is null)
             return new QuickTeleportUi(false, null, []);
 
         var teleport = FindIcon(gray, "GoTeleport", w - 500 * s, h - 120 * s, 160 * s, 115 * s, s, 0.85, false);
@@ -292,25 +295,25 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>使用原版地图控件和派蒙图标区分两种遮罩，其他界面返回空。</summary>
-    private MapMaskUi FindMapMask(Mat frame, bool showMiniMap)
+    private MapMaskUi FindMapMask(Mat frame, bool showMiniMap, bool locatePoints = true)
     {
         using var normalized = NormalizeMapMaskFrame(frame);
         using var windowGray = normalized.CvtColor(ColorConversionCodes.BGR2GRAY);
         var top = MiniMapOverlayBounds.GameContentTop(windowGray);
         if (top == 0)
-            return FindMapMaskInGame(normalized, windowGray, showMiniMap);
+            return FindMapMaskInGame(normalized, windowGray, showMiniMap, locatePoints);
 
         var area = new Rect(0, top, normalized.Width, normalized.Height - top);
         using var game = new Mat(normalized, area);
         using var gray = new Mat(windowGray, area);
-        var result = FindMapMaskInGame(game, gray, showMiniMap);
+        var result = FindMapMaskInGame(game, gray, showMiniMap, locatePoints);
         return result with { Content = new UiRegion(0, top / (double)normalized.Height, 1, area.Height / (double)normalized.Height) };
     }
 
     /// <summary>只在游戏画面内识别地图，标题栏位置由调用者投影回整帧。</summary>
-    private MapMaskUi FindMapMaskInGame(Mat frame, Mat gray, bool showMiniMap)
+    private MapMaskUi FindMapMaskInGame(Mat frame, Mat gray, bool showMiniMap, bool locatePoints)
     {
-        if (IsBigMap(gray))
+        if (FindMapControl(gray) is not null || HasTouchMapControl(gray))
         {
             ResetMiniMapTracking(keepReference: showMiniMap);
             return new MapMaskUi(ProjectMap(frame, MapFeatureMatcher.Projection.AxisAligned), null, MapMaskStatus.BigMap);
@@ -324,18 +327,66 @@ internal sealed class MapRecognitionStream : IDisposable
         var scale = gray.Width / 1920d;
         var mainHud = FindIcon(gray, "paimon_menu", 0, 0, 145 * scale, 130 * scale, scale, 0.82, false)
             ?? FindIcon(gray, "paimon_menu", 0, 0, gray.Width / 4d, gray.Height / 4d, scale, 0.82, false);
+        var rect = GetMiniMapRect(gray);
         if (mainHud is null)
         {
             var pageClose = FindIcon(gray, "page_close_white", gray.Width - 130 * scale, 0, 130 * scale, 110 * scale, scale, 0.85, false);
             if (pageClose is not null)
+            {
                 ResetMiniMapTracking(keepReference: true);
-            return new MapMaskUi(null, null, pageClose is null ? MapMaskStatus.MainHudNotFound : MapMaskStatus.OtherInterface);
+                return new MapMaskUi(null, null, MapMaskStatus.OtherInterface);
+            }
+
+            // PlayCover 触屏布局的派蒙和圆框会一起放大、平移，不能沿用桌面版的固定裁剪区域。
+            if (FindTouchMiniMap(gray, scale) is not { } touch)
+                return new MapMaskUi(null, null, MapMaskStatus.MainHudNotFound);
+            rect = touch;
         }
 
-        var mini = FindMiniMapMask(gray);
+        // 方位和主播对齐只需要小地图圆框，即使当前地形没有收录在提瓦特底图中也能工作。
+        if (rect.Width < 2 || rect.X < 0 || rect.Y < 0 || rect.Right > gray.Width || rect.Bottom > gray.Height)
+            return new MapMaskUi(null, null, MapMaskStatus.MainHudNotFound);
+        rect = MiniMapOverlayBounds.Locate(gray, rect);
+        var hudArea = MiniMapArea(rect, gray.Size());
+        if (!locatePoints)
+            return new MapMaskUi(null, null, MapMaskStatus.MiniMapHud, HudArea: hudArea);
+
+        var mini = FindMiniMapMask(gray, rect);
         var status = mini is null ? MapMaskStatus.TerrainNotFound
             : mini.Tracked ? MapMaskStatus.Tracked : MapMaskStatus.Located;
-        return new MapMaskUi(null, mini, status);
+        return new MapMaskUi(null, mini, status, HudArea: hudArea);
+    }
+
+    /// <summary>只在左上角匹配不同触屏比例。由派蒙中心和相对距离估算圆框，再交给圆周检测微调。</summary>
+    private Rect? FindTouchMiniMap(Mat gray, double scale)
+    {
+        // 窗口模式和全屏模式的安全区不同。以图标为基准计算偏移，避开对顶部黑边高度的假设。
+        ReadOnlySpan<double> factors = [1.25, 1.15, 1.3, 1.2, 1.35, 1.4, 1.08, 0.92];
+        foreach (var factor in factors)
+        {
+            var s = scale * factor;
+            var menu = FindIcon(gray, "paimon_menu", 0, 0, 160 * scale, 215 * scale, s, 0.82, false);
+            if (menu is null)
+                continue;
+            var side = (int)Math.Round(212 * s);
+            return new Rect((int)Math.Round(menu.X * gray.Width + 6 * s),
+                (int)Math.Round(menu.Y * gray.Height - 36 * s), side, side);
+        }
+        return null;
+    }
+
+    /// <summary>仅供地图遮罩识别触屏版左下角齿轮。点位仍需通过地图特征定位，不改变自动传送的点击条件。</summary>
+    private bool HasTouchMapControl(Mat gray)
+    {
+        var scale = gray.Width / 1920d;
+        ReadOnlySpan<double> factors = [1.7, 1.5, 1.3, 1.15, 1.6, 1.4, 1.8];
+        foreach (var factor in factors)
+        {
+            if (FindIcon(gray, "MapSettingsButton", 0, gray.Height - 165 * scale, 165 * scale,
+                    165 * scale, scale * factor, 0.85, false) is not null)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>离开主界面时暂停跟踪，返回后可以用当前小地图地形复核保留的参考帧。</summary>
@@ -357,13 +408,8 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>返回小地图的实际中心、朝向和可视范围，供浮窗对齐标点。</summary>
-    private MiniMaskViewport? FindMiniMapMask(Mat frame)
+    private MiniMaskViewport? FindMiniMapMask(Mat frame, Rect rect)
     {
-        var rect = GetMiniMapRect(frame);
-        if (rect.Width < 2 || rect.Right > frame.Width || rect.Bottom > frame.Height)
-            return null;
-        rect = MiniMapOverlayBounds.Locate(frame, rect);
-
         using var normalized = GetMiniMap(frame, rect);
         using var terrainMask = CreateMiniMapMask(normalized.Size(), outerRadius: 86, innerRadius: 30);
         var frameSize = frame.Size();
@@ -393,17 +439,32 @@ internal sealed class MapRecognitionStream : IDisposable
         // 先交付 SIFT 位置，让新帧有机会绘制，再按需加载精修用的分层底图。
         var found = global is null ? null : ReadMiniMapPose(global, normalized, terrainMask, rect, frameSize, refine: false);
         _lastMiniMapGlobalSearch = Stopwatch.GetTimestamp();
+        // 提瓦特地表索引不含部分遗迹和建筑内部。分层候选在后台查找，当前帧仍可显示方位和主播。
+        if (found is null && _scene == "Teyvat")
+        {
+            _templateMatcher ??= new MapTemplateMatcher(_root);
+            if (_templateMatcher.MatchOverlayFloor(normalized, mask) is { } floor)
+            {
+                using var transform = floor.Transform;
+                found = ReadMiniMapPose(transform, normalized, terrainMask, rect, frameSize, refine: false,
+                    floor.Origin, floor.Scale);
+            }
+        }
         return found is { } pose ? StoreMiniMapViewport(pose, normalized) : null;
     }
 
     /// <summary>从 SIFT 变换读出世界坐标并尝试亚像素校正。</summary>
-    private MiniMapPose? ReadMiniMapPose(Mat transform, Mat normalized, Mat terrainMask, Rect rect, Size frameSize, bool refine)
+    private MiniMapPose? ReadMiniMapPose(Mat transform, Mat normalized, Mat terrainMask, Rect rect, Size frameSize,
+        bool refine, Point2d? layerOrigin = null, double? layerScale = null)
     {
         // OpenCV 的整数坐标在像素中心，212 像素宽的裁剪区域的几何中心是 105.5。
         var middle = (normalized.Width - 1) / 2d;
         var sample = MapFeatureMatcher.Project(transform, middle, middle);
-        var center = new Point2d(_origin.X - sample.X / _miniScale, _origin.Y - sample.Y / _miniScale);
-        var step = new Point2d(-transform.At<double>(0, 0) / _miniScale, -transform.At<double>(1, 0) / _miniScale);
+        // 各分层的原点和像素比例由本地地图清单定义，不与地表坐标混用。
+        var origin = layerOrigin ?? _origin;
+        var scale = layerScale ?? _miniScale;
+        var center = new Point2d(origin.X - sample.X / scale, origin.Y - sample.Y / scale);
+        var step = new Point2d(-transform.At<double>(0, 0) / scale, -transform.At<double>(1, 0) / scale);
         if (!double.IsFinite(center.X) || !double.IsFinite(center.Y) || !double.IsFinite(step.X) || !double.IsFinite(step.Y))
             return null;
 
@@ -483,10 +544,14 @@ internal sealed class MapRecognitionStream : IDisposable
         _lastMiniMapPose = pose;
         _lastPosition = new Point2f((float)pose.Center.X, (float)pose.Center.Y);
         var right = new UiPoint(pose.Step.X * pose.SampleSize / 2, pose.Step.Y * pose.SampleSize / 2);
-        var area = new UiRegion(pose.Area.X / (double)pose.FrameSize.Width, pose.Area.Y / (double)pose.FrameSize.Height,
-            pose.Area.Width / (double)pose.FrameSize.Width, pose.Area.Height / (double)pose.FrameSize.Height);
+        var area = MiniMapArea(pose.Area, pose.FrameSize);
         return new MiniMaskViewport(new UiPoint(pose.Center.X, pose.Center.Y), right, area, Tracked: reference is null);
     }
+
+    /// <summary>识别、地形对齐和绘制共用游戏内容内的归一化圆框。</summary>
+    private static UiRegion MiniMapArea(Rect rect, Size frame) =>
+        new(rect.X / (double)frame.Width, rect.Y / (double)frame.Height,
+            rect.Width / (double)frame.Width, rect.Height / (double)frame.Height);
 
     /// <summary>按比例缩放原生像素，传送和遮罩都用 1920 像素宽的基准。</summary>
     private static Mat NormalizeMapMaskFrame(Mat frame)
@@ -501,11 +566,14 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>按图标轮廓判断大地图，防止背景纯色造成掩膜匹配误报。</summary>
-    private bool IsBigMap(Mat gray)
+    private UiPoint? FindMapControl(Mat gray)
     {
-        var s = gray.Width / 1920d;
-        return FindIcon(gray, "MapScaleButton", 26 * s, 400 * s, 48 * s, 280 * s, s, 0.79, false) is not null
-            || FindIcon(gray, "MapSettingsButton", 20 * s, gray.Height - 104 * s, 70 * s, 84 * s, s, 0.85, false) is not null;
+        var s = Math.Min(gray.Width / 1920d, 1d);
+        // 使用 0.68.0 的控件范围，设置按钮从底边定位。PlayCover 高窗口的按钮有少量向左上偏移。
+        var inset = gray.Height * 16 > gray.Width * 9 ? 10 * s : 0;
+        return FindIcon(gray, "MapScaleButton", 35 * s - inset, 440 * s, 35 * s + inset, 200 * s, s, 0.79, false)
+            ?? FindIcon(gray, "MapSettingsButton", 33 * s - inset, gray.Height - 84 * s - inset,
+                48 * s + inset, 48 * s + inset, s, 0.85, false);
     }
 
     /// <summary>将候选图标右方的文字区域按从上到下的顺序交给 OCR。</summary>
@@ -760,14 +828,30 @@ internal sealed class MapRecognitionStream : IDisposable
         Put("MapScaleButton", 34, 502);
         Put("Domain", 1278, 360);
         Put("TeleportWaypoint", 1278, 280);
-        var list = worker.FindQuickTeleport(frame);
-        if (!list.InMap || list.Teleport is not null || list.Labels.Count != 2
-            || Math.Abs(list.Labels[0].Y * 1200 - 272) > 3 || Math.Abs(list.Labels[1].Y * 1200 - 352) > 3)
-            throw new InvalidOperationException("候选传送项的文字区域或顺序异常。");
+        Put("Novokitezhgrad", 1273, 440);
+        foreach (var size in new[] { new Size(1600, 1000), frame.Size() })
+        {
+            Cv2.Resize(frame, scaled, size, interpolation: InterpolationFlags.Linear);
+            var list = worker.FindQuickTeleport(scaled);
+            if (!list.InMap || list.Teleport is not null || list.Labels.Count != 3
+                || Math.Abs(list.Labels[0].Y * 1200 - 272) > 3 || Math.Abs(list.Labels[1].Y * 1200 - 352) > 3
+                || Math.Abs(list.Labels[2].Y * 1200 - 432) > 3)
+                throw new InvalidOperationException($"含新基捷城的候选传送项文字区域或顺序异常：{size}");
+        }
 
         Put("MapCloseButton", 1822, 22);
         if (worker.FindQuickTeleport(frame).Labels.Count != 0)
             throw new InvalidOperationException("未选中点位时不应识别候选。");
+
+        // 16:9 下只接受新版控件区，避免旧版宽范围把场景装饰识别为地图。
+        frame.SetTo(Scalar.All(96));
+        using var wide = frame.RowRange(0, 1080);
+        Put("MapScaleButton", 38, 401);
+        if (worker.FindQuickTeleport(wide).InMap || worker.FindUi(wide).MapControl is not null)
+            throw new InvalidOperationException("误命中了新版地图缩放按钮范围之外的图案。");
+        Put("MapSettingsButton", 40, 1003);
+        if (!worker.FindQuickTeleport(wide).InMap || worker.FindUi(wide).MapControl is null)
+            throw new InvalidOperationException("快速传送和路线未能按底边识别地图设置按钮。");
         Console.WriteLine("快速传送地图门控、按钮坐标与候选排序校验通过。");
 
         // 按原版识别区域放置夹具，供缩放和候选排序检查共用。
@@ -821,12 +905,17 @@ internal sealed class MapRecognitionStream : IDisposable
         icon.CopyTo(header);
         output.SetTo(Scalar.All(96));
         using var flatTerrain = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
-        if (worker.FindMapMask(flatTerrain, showMiniMap: true).Status != MapMaskStatus.TerrainNotFound)
+        if (worker.FindMapMask(flatTerrain, showMiniMap: true) is not { Status: MapMaskStatus.TerrainNotFound, HudArea: not null })
             throw new InvalidOperationException("主界面缺少地形特征时没有报告定位失败。");
+        if (worker.FindMapMask(flatTerrain, showMiniMap: true, locatePoints: false)
+            is not { Status: MapMaskStatus.MiniMapHud, Mini: null, HudArea: not null })
+            throw new InvalidOperationException("未选择资源点时方位显示缺少小地图圆框。");
         header.SetTo(Scalar.All(96));
         using var noMenu = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
         if (worker.FindMapMask(noMenu, showMiniMap: true) is not { Mini: null, Status: MapMaskStatus.MainHudNotFound })
             throw new InvalidOperationException("未检测到派蒙图标时没有报告主界面识别失败。");
+        if (worker.FindMapMask(noMenu, showMiniMap: true, locatePoints: false).HudArea != null)
+            throw new InvalidOperationException("离开主界面时仍在显示小地图方位。");
         var close = worker.GetUiTemplate("page_close_white");
         using var closeRegion = new Mat(frame, new Rect(frame.Width - close.Width - 18, 22, close.Width, close.Height));
         close.CopyTo(closeRegion);
@@ -835,9 +924,12 @@ internal sealed class MapRecognitionStream : IDisposable
             throw new InvalidOperationException("菜单页未报告退出小地图场景。");
         worker.CheckMiniMapBounds(patch, icon);
         worker.CheckMiniMapWithTitleBar(patch, icon);
+        worker.CheckTouchMapMask(patch, icon);
+        MapTemplateMatcher.CheckOverlayFloor(worker._root);
         worker.CheckMiniMapTerrainRefinement();
         worker.CheckMiniMapTerrainTracking(icon);
-        Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪与开关门控校验通过。");
+        GuideMapChecks.Run(city, mapAssetDirectory);
+        Console.WriteLine("小地图遮罩识别、旋转、比例、裁剪、开关门控及主播相对位置校验通过。");
     }
 
     /// <summary>近邻特征丢失时，应从当前帧恢复位置并拒绝无纹理或已经失效的旧姿态。</summary>
@@ -948,6 +1040,56 @@ internal sealed class MapRecognitionStream : IDisposable
                 || double.Hypot(mini.Center.X + 782, mini.Center.Y - 2276.5) > 3)
                 throw new InvalidOperationException($"标题栏偏移没有计入小地图绘制坐标：{mini}");
         }
+    }
+
+    /// <summary>离线回放 PlayCover 窗口和全屏布局，按实测图标、圆心和安全区分别绘制。</summary>
+    private void CheckTouchMapMask(Mat patch, Mat icon)
+    {
+        foreach (var (width, height, top, factor, px, py, x, y, radius) in new[]
+        {
+            (1478, 859, 28, 1.25, 73, 69, 209, 156, 133),
+            (1858, 1080, 35, 1.25, 73, 69, 209, 156, 133),
+            (1920, 1080, 0, 1.15, 68, 129, 198, 210, 124)
+        })
+        {
+            var scale = width / 1920d;
+            using var frame = new Mat(height, width, MatType.CV_8UC1, Scalar.All(242));
+            using var game = new Mat(frame, new Rect(0, top, width, height - top));
+            game.SetTo(Scalar.All(80));
+            var center = new Point((int)Math.Round(x * scale), (int)Math.Round(y * scale));
+            var r = (int)Math.Round(radius * scale);
+            using var hud = new Mat(game, new Rect(center.X - r, center.Y - r, r * 2, r * 2));
+            using var circle = new Mat(hud.Size(), MatType.CV_8UC1, Scalar.Black);
+            Cv2.Circle(circle, new Point(r, r), r - 1, Scalar.White, -1);
+            using var terrain = patch.Resize(hud.Size());
+            terrain.CopyTo(hud, circle);
+            Cv2.Circle(game, center, r, Scalar.All(212), 2, LineTypes.AntiAlias);
+            using var menu = icon.Resize(default, scale * factor, scale * factor, InterpolationFlags.Area);
+            using var target = new Mat(game, new Rect((int)(px * scale) - menu.Width / 2,
+                (int)(py * scale) - menu.Height / 2, menu.Width, menu.Height));
+            menu.CopyTo(target);
+            using var color = frame.CvtColor(ColorConversionCodes.GRAY2BGR);
+            var result = FindMapMask(color, showMiniMap: true);
+            if (result is not { Mini: { } mini, HudArea: { } area }
+                || Math.Abs((area.X + area.Width / 2) * width - center.X) > 4
+                || Math.Abs((area.Y + area.Height / 2) * game.Height - center.Y) > 4
+                || Math.Abs(area.Width * width - r * 2) > 8
+                || double.Hypot(mini.Center.X + 782, mini.Center.Y - 2276.5) > 4)
+                throw new InvalidOperationException($"触屏小地图圆框或点位投影异常：{width} × {height}，{result}");
+        }
+
+        // 放大的触屏齿轮只能触发地图遮罩，不能扩大自动传送的输入范围。
+        using var atlas = Cv2.ImRead(Path.Combine(_root, "Teyvat_0_256.png"), ImreadModes.Grayscale);
+        using var part = new Mat(atlas, new Rect(4180, 2360, 480, 270));
+        using var big = part.Resize(new Size(1920, 1080));
+        using var gear = GetUiTemplate("MapSettingsButton").Resize(default, 1.7, 1.7, InterpolationFlags.Area);
+        using var button = new Mat(big, new Rect(53, 979, gear.Width, gear.Height));
+        gear.CopyTo(button);
+        using var map = big.CvtColor(ColorConversionCodes.GRAY2BGR);
+        if (FindMapMask(map, showMiniMap: true) is not { Status: MapMaskStatus.BigMap, Map: not null }
+            || FindQuickTeleport(map).InMap)
+            throw new InvalidOperationException("触屏大地图遮罩定位或与快速传送的隔离异常。");
+        Console.WriteLine("PlayCover 触屏派蒙、小地图圆心和大地图点位投影校验通过。");
     }
 
     /// <summary>用偏移并缩小的圆形地形校验定位和绘制使用同一小地图范围。</summary>
@@ -1087,11 +1229,12 @@ internal sealed class MapRecognitionStream : IDisposable
     private sealed record UiRegion(double X, double Y, double Width, double Height);
 
     /// <summary>当前画面命中的大地图或小地图视口。</summary>
-    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini, MapMaskStatus Status, UiRegion? Content = null);
+    private sealed record MapMaskUi(object? Map, MiniMaskViewport? Mini, MapMaskStatus Status, UiRegion? Content = null,
+        UiRegion? HudArea = null);
 
     /// <summary>分别报告界面判断与地形匹配的结果。</summary>
     [JsonConverter(typeof(JsonStringEnumConverter<MapMaskStatus>))]
-    private enum MapMaskStatus { Disabled, BigMap, OtherInterface, MainHudNotFound, TerrainNotFound, Located, Tracked }
+    private enum MapMaskStatus { Disabled, BigMap, OtherInterface, MainHudNotFound, TerrainNotFound, Located, Tracked, MiniMapHud }
 
     /// <summary>小地图绘制所需的世界坐标中心、向右半径和归一化截图区域。</summary>
     private sealed record MiniMaskViewport(UiPoint Center, UiPoint HalfWidth, UiRegion Area, bool Tracked);

@@ -1,10 +1,12 @@
 import Carbon.HIToolbox
 import Foundation
 
-/// macOS 路线运行参数。槽位留空时，执行器要求先配置需要切人的动作。
+/// macOS 路线运行参数。未指定挖矿或元素采集槽位时，执行器根据四人队头像选人。
 struct MapRouteOptions: Codable, Equatable, Sendable {
     var partyName = ""
     var walkingSlot = 0
+    /// 仅在明确指定时启用瓦雷莎长距离赶路，兼容旧版保存的路线选项。
+    var varesaSlot: Int?
     var guardianSlot = 0
     var guardianIntervalSeconds = 0
     var guardianHold = false

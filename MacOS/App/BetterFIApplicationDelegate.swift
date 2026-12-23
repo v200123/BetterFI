@@ -1,8 +1,20 @@
 import AppKit
+import UserNotifications
 
 /// 程序坞和 Finder 重新打开 BetterFI 时，把交互交还给实际的主窗口。
 @MainActor
-final class BetterFIApplicationDelegate: NSObject, NSApplicationDelegate {
+final class BetterFIApplicationDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    /// 应用在前台时也能看到测试通知，不在启动阶段请求系统权限。
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    /// 遵循通知中心的横幅、历史和声音设置。
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
     weak var mainWindow: NSWindow?
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

@@ -13,15 +13,19 @@ final class MapMaskTrigger {
             case terrainNotFound = "TerrainNotFound"
             case located = "Located"
             case tracked = "Tracked"
+            /// 只需圆框，无需世界坐标。
+            case miniMapHUD = "MiniMapHud"
         }
 
         let map: MapScreenBounds?
         let mini: MapMaskProjection.MiniViewport?
         let status: Status
         let content: MapMaskProjection.MiniViewport.Area?
+        /// 即使地下地形没有收录，仍可在实际 HUD 上绘制方位与主播。
+        let hudArea: MapMaskProjection.MiniViewport.Area?
 
-        /// 地形未定位也可能是在等待重搜，同一张静止帧仍需再次送去识别。
-        var canReuseOnUnchangedImage: Bool { status != .terrainNotFound }
+        /// 大地图控件出现时地形可能尚未定位，和小地图待重搜一样，静止帧仍需再次识别。
+        var canReuseOnUnchangedImage: Bool { status != .terrainNotFound && (status != .bigMap || map != nil) }
     }
 
     private struct Frame {
@@ -59,6 +63,12 @@ final class MapMaskTrigger {
     private let model: MapMaskModel
     private let overlay: MapMaskOverlay
     private let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+    /// 主播采样独立于点位数据与玩家地图索引。
+    private let guide = GuideMapTracker()
+    /// 仅在显示小地图资源点时准备提瓦特索引。
+    private var needsPointLocation: Bool { model.miniMapEnabled && !model.points.isEmpty }
+    /// 关闭显示时不再读取其他应用的窗口。
+    private var tracksGuide: Bool { overlay.allowsDisplay && model.guideEnabled && model.guideSource.isConfigured }
     private let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "MapMask")
     private var nextSampleAt = ContinuousClock.now
     private var pending: Frame?
@@ -97,7 +107,7 @@ final class MapMaskTrigger {
             return
         }
         guard now >= nextSampleAt else { return }
-        if preparedMiniMap || !model.miniMapEnabled {
+        if preparedMiniMap || !needsPointLocation {
             // 单帧丢失时维持跟踪频率，让下一帧在浮窗过期前有机会恢复定位。
             let tracking = lastMiniMapFixAt.map { now - $0 < .milliseconds(400) } ?? false
             let retrying = lastRecognition?.result.status == .terrainNotFound
@@ -113,6 +123,7 @@ final class MapMaskTrigger {
             reportMiniMap(.captureChanged, image: latestFrame.image)
         }
         generation &+= 1
+        guide.reset()
         pending = nil
         latestFrame = nil
         streamGeneration = nil
@@ -137,7 +148,7 @@ final class MapMaskTrigger {
             while !Task.isCancelled, let frame = pending {
                 pending = nil
                 do {
-                    if model.miniMapEnabled, !preparedMiniMap {
+                    if needsPointLocation, !preparedMiniMap {
                         // 预热时 submit 持续替换待处理帧。等索引就绪后，从最新画面开始识别。
                         try await worker.prepareMiniMapMask()
                         preparedMiniMap = true
@@ -152,7 +163,10 @@ final class MapMaskTrigger {
                     guard !Task.isCancelled else { break }
                     preparedMiniMap = false
                     guard frame.generation == generation else { continue }
-                    if frame.isCurrent() { overlay.missedRecognition() }
+                    if frame.isCurrent() {
+                        overlay.missedRecognition()
+                        recordStatus("地图识别暂时失败。")
+                    }
                     if lastError != error.localizedDescription {
                         lastError = error.localizedDescription
                         logger.error("\(error.localizedDescription, privacy: .public)")
@@ -169,12 +183,14 @@ final class MapMaskTrigger {
     private func process(_ frame: Frame) async throws {
         guard frame.generation == generation, frame.isCurrent() else { return }
         guard ContinuousClock.now - frame.displayedAt < .milliseconds(650) else { return }
-        guard !model.points.isEmpty else {
+        guard !model.points.isEmpty || model.needsMiniMapHUD else {
+            guide.reset()
             overlay.hide()
             if model.miniMapEnabled { reportMiniMap(.noData, image: frame.image) }
             return
         }
-        let command: MapRecognitionWorker.Command = model.miniMapEnabled ? .mapMaskWithMiniMap : .mapMask
+        let command: MapRecognitionWorker.Command = needsPointLocation ? .mapMaskWithMiniMap
+            : (model.needsMiniMapHUD ? .mapMaskWithHUD : .mapMask)
         let recognition: Recognition
         if let cached = lastRecognition, cached.image === frame.image, cached.command == command,
            cached.surfaceContent == frame.surfaceContent, cached.result.canReuseOnUnchangedImage {
@@ -188,8 +204,19 @@ final class MapMaskTrigger {
             if model.miniMapEnabled { reportMiniMap(.captureChanged, image: frame.image) }
             return
         }
-        guard !model.points.isEmpty,
-              let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier),
+        // 大地图和菜单不采集主播画面。先把上一次取样送去对齐，同时请求下一帧。
+        let gameArea = recognition.result.content?.inContent(recognition.recognizedArea) ?? recognition.recognizedArea
+        let hudArea = recognition.result.hudArea?.inContent(gameArea)
+        var guideOffset: CGPoint?
+        if tracksGuide, let hudArea {
+            guide.update(model)
+            guideOffset = try await guide.offset(in: frame.image, area: hudArea, model: model, worker: worker)
+            guard frame.generation == generation, frame.isCurrent() else { return }
+        } else {
+            guide.reset()
+        }
+        guard !model.points.isEmpty || model.needsMiniMapHUD,
+              let window = PlayCoverGame.windowBounds(frame.windowID, processID: frame.app.processIdentifier, requireOnscreen: true),
               window.size == frame.windowSize else {
             overlay.hide()
             return
@@ -197,31 +224,36 @@ final class MapMaskTrigger {
         // 特征首次加载可能超时。保留识别结果，供取帧器确认仍是同一张静止画面时复用。
         lastRecognition = recognition
         let now = ContinuousClock.now
-        let age = now - frame.displayedAt
-        let gameArea = recognition.result.content?.inContent(recognition.recognizedArea) ?? recognition.recognizedArea
+        // 取帧器仍在重复同一张图时，识别结果对应的就是当前画面。大小地图都以最近一次确认计时。
+        let confirmedAt: ContinuousClock.Instant?
+        if let latestFrame, latestFrame.repeated, latestFrame.image === frame.image,
+           latestFrame.surfaceContent == frame.surfaceContent, latestFrame.windowID == frame.windowID,
+           latestFrame.windowSize == frame.windowSize, latestFrame.isCurrent() {
+            confirmedAt = latestFrame.displayedAt
+        } else {
+            confirmedAt = nil
+        }
+        let age = now - (confirmedAt ?? frame.displayedAt)
         if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
             if age < .milliseconds(800) { lastMiniMapFixAt = nil }
             if model.miniMapEnabled { reportMiniMap(.otherInterface, image: frame.image) }
         }
         if let map = recognition.result.map, age < .milliseconds(800) {
             let area = MapMaskProjection.windowArea(of: gameArea, capturedContent: recognition.capturedContent)
-            overlay.render(area: area, isMiniMap: false,
-                           app: frame.app, windowID: frame.windowID, windowBounds: window,
-                           isCurrent: frame.isCurrent, project: map.project)
-        } else if model.miniMapEnabled, let mini = recognition.result.mini {
-            // 取帧器仍在重复同一张图时，识别结果对应的就是当前画面。
-            let confirmedAt: ContinuousClock.Instant?
-            if let latestFrame, latestFrame.repeated, latestFrame.image === frame.image,
-               latestFrame.surfaceContent == frame.surfaceContent, latestFrame.windowID == frame.windowID,
-               latestFrame.windowSize == frame.windowSize {
-                confirmedAt = latestFrame.displayedAt
+            let count = overlay.render(area: area, isMiniMap: false,
+                                       app: frame.app, windowID: frame.windowID, windowBounds: window,
+                                       isCurrent: frame.isCurrent, project: map.project)
+            if model.points.isEmpty {
+                recordStatus("已识别大地图。")
             } else {
-                confirmedAt = nil
+                recordStatus(count > 0 ? "大地图已显示所选点位。" : "大地图已定位，视野内没有可显示的已选点位。")
             }
-            let miniAge = now - (confirmedAt ?? frame.displayedAt)
+        } else if let hudArea, model.needsMiniMapHUD || (model.miniMapEnabled && recognition.result.mini != nil) {
             // 移动时即使识别正确，延迟太久的结果也会偏离当前位置。
-            guard miniAge < .milliseconds(200) else {
-                reportMiniMap(.expired, image: frame.image, age: miniAge)
+            guard age < .milliseconds(200) else {
+                reportMiniMap(.expired, image: frame.image, age: age)
+                recordStatus("小地图识别耗时过长，已跳过这一帧。")
+                overlay.missedRecognition()
                 // 子进程已记住这个位置，下一张新帧可用局部匹配复核。
                 nextSampleAt = .now
                 return
@@ -232,25 +264,44 @@ final class MapMaskTrigger {
                 reportedTerrainTracking = true
                 logger.notice("小地图特征短暂漏识，已由当前帧地形复核恢复。")
             }
-            let area = MapMaskProjection.windowArea(of: mini.area.inContent(gameArea),
-                                                   capturedContent: recognition.capturedContent)
+            let area = MapMaskProjection.windowArea(of: hudArea, capturedContent: recognition.capturedContent)
+            let mini = recognition.result.mini
             let count = overlay.render(area: area, isMiniMap: true,
                                        app: frame.app, windowID: frame.windowID, windowBounds: window,
                                        stableFrame: confirmedAt != nil,
-                                       isCurrent: frame.isCurrent, project: mini.project)
-            reportMiniMap(count == 0 ? .noPoints : .visible, image: frame.image, markers: count)
+                                       compass: model.compassEnabled, guideOffset: guideOffset,
+                                       isCurrent: frame.isCurrent) { x, y in mini?.project(x: x, y: y) }
+            if mini != nil {
+                reportMiniMap(count == 0 ? .noPoints : .visible, image: frame.image, markers: count)
+                recordStatus(count > 0 ? "小地图已显示所选点位。" : "小地图已定位，视野内没有可显示的已选点位。")
+            } else if recognition.result.status == .miniMapHUD {
+                recordStatus(model.compassEnabled ? "已识别小地图并显示方位。" : "已识别小地图圆框。")
+            }
         } else if recognition.result.status == .bigMap || recognition.result.status == .otherInterface {
-            if age < .milliseconds(800) { overlay.hide() }
+            if age < .milliseconds(800) {
+                overlay.hide()
+                recordStatus(recognition.result.status == .bigMap ? "已识别大地图，尚未定位地形。" : "已进入其他界面，地图遮罩已收起。")
+            }
         } else {
             overlay.missedRecognition()
-            if model.miniMapEnabled {
-                switch recognition.result.status {
-                case .mainHUDNotFound: reportMiniMap(.mainHUDNotFound, image: frame.image)
-                case .terrainNotFound: reportMiniMap(.terrainNotFound, image: frame.image)
-                default: break
-                }
-            }
+            if recognition.result.status == .disabled { recordStatus("未识别到大地图。") }
         }
+        // 点位定位失败时可能仍能绘制方位或主播。仅开方位时也要提示小地图识别失败。
+        switch recognition.result.status {
+        case .mainHUDNotFound:
+            if model.miniMapEnabled { reportMiniMap(.mainHUDNotFound, image: frame.image) }
+            recordStatus("未识别到小地图，请在大世界中保持小地图可见。")
+        case .terrainNotFound:
+            reportMiniMap(.terrainNotFound, image: frame.image)
+            recordStatus("已识别小地图圆框，尚未定位地形。")
+        default: break
+        }
+    }
+
+    /// 只在状态变化时刷新设置页，不跟随点位数量波动，也不让切换窗口覆盖上次结果。
+    private func recordStatus(_ message: String) {
+        guard overlay.allowsDisplay, model.lastRecognitionStatus != message else { return }
+        model.lastRecognitionStatus = message
     }
 
     private func recognize(_ frame: Frame, command: MapRecognitionWorker.Command) async throws -> Recognition {
@@ -263,7 +314,7 @@ final class MapMaskTrigger {
             let recognition = Recognition(image: frame.image, command: command, result: result,
                                           surfaceContent: frame.surfaceContent,
                                           recognizedArea: content.rectangle, capturedContent: content.rectangle)
-            if result.map != nil || result.mini != nil || frame.generation != generation || !frame.isCurrent() {
+            if result.map != nil || result.mini != nil || result.status == .miniMapHUD || frame.generation != generation || !frame.isCurrent() {
                 return recognition
             }
             cropped = recognition

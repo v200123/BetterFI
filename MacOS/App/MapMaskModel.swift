@@ -15,6 +15,21 @@ final class MapMaskModel {
     var miniMapEnabled = UserDefaults.standard.bool(forKey: "MapMask.MiniMapEnabled") {
         didSet { defaults.set(miniMapEnabled, forKey: Self.prefix + "MiniMapEnabled") }
     }
+    /// 方位字单独启用，未订阅任何点位时也能显示。
+    var compassEnabled = UserDefaults.standard.bool(forKey: "MapMask.CompassEnabled") {
+        didSet { defaults.set(compassEnabled, forKey: Self.prefix + "CompassEnabled") }
+    }
+    /// 选窗仅在本次运行有效，重启后不自动采集其他应用。
+    let guideSource = GuideMapSource()
+    /// 暂停主播标记时保留本次框选，避免恢复时重新校准。
+    var guideEnabled = false
+    /// 只报告最近一次采集或定位状态，不写入配置与日志。
+    var guideStatus: String?
+    /// 保留本次运行中最后一次有效画面的识别结果，切回设置页时仍可查看。
+    var lastRecognitionStatus: String?
+    /// 是否需要在主界面检测小地图圆框，无需资源点投影。
+    var needsMiniMapHUD: Bool { compassEnabled || (guideEnabled && guideSource.isConfigured) }
+
     private(set) var source = MapMaskAPI.Source(rawValue: UserDefaults.standard.string(forKey: "MapMask.Source") ?? "") ?? .miyoushe
     private(set) var language = MapMaskAPI.Language(rawValue: UserDefaults.standard.string(forKey: "MapMask.Language") ?? "") ?? .english
 

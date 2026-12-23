@@ -6,6 +6,12 @@ final class SkillCooldownOverlay {
     final class Badge: NSView {
         private var textLayout: NSAttributedString?
         private var textOrigin = CGPoint.zero
+        /// 轨道与前景均由当前视图绘制，不增加任何可交互窗口。
+        private var track = CGRect.zero
+        /// 色相按进度更新，轨道左侧为起点。
+        private var progress: CGFloat = 0
+        /// 用上游的 HSV 曲线标示剩余时间。
+        private var progressColor: NSColor = .clear
 
         init() {
             super.init(frame: .zero)
@@ -21,18 +27,33 @@ final class SkillCooldownOverlay {
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
             textLayout?.draw(at: textOrigin)
+            NSColor.white.withAlphaComponent(0.21).setFill()
+            let radius = track.height / 2
+            NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+            guard progress > 0 else { return }
+            var filled = track
+            filled.size.width *= progress
+            progressColor.setFill()
+            NSBezierPath(roundedRect: filled, xRadius: radius, yRadius: radius).fill()
         }
 
-        func update(_ text: String, font: NSFont, foreground: NSColor, background: NSColor,
-                    unit: CGFloat, minimumTextWidth: CGFloat, topLeft: CGPoint, backingScale: CGFloat) {
+        func update(_ text: String, slot: SkillCooldownSlot, font: NSFont, foreground: NSColor, background: NSColor,
+                    unit: CGFloat, minimumTextWidth: CGFloat, center: CGPoint, backingScale: CGFloat) {
             // 测量和绘制使用同一段文字，保留字形周围完整的标签留白。
             let layout = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: foreground])
             let textSize = layout.size()
-            let width = ceil(max(minimumTextWidth, textSize.width) + 16 * unit)
-            let height = ceil(textSize.height + 6 * unit)
-            let badgeFrame = CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height)
+            let width = ceil(max(74 * unit, max(minimumTextWidth, textSize.width) + 16 * unit))
+            let height = ceil(max(36 * unit, textSize.height + 9 * unit))
+            let badgeFrame = CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
             if frame != badgeFrame { frame = badgeFrame }
-            let origin = CGPoint(x: (width - textSize.width) / 2, y: (height - textSize.height) / 2)
+            let origin = CGPoint(x: (width - textSize.width) / 2, y: (height - textSize.height) / 2 + 2 * unit)
+            let bar = CGRect(x: 7 * unit, y: 3 * unit, width: width - 14 * unit, height: 3 * unit)
+            if track != bar || progress != slot.progress {
+                track = bar
+                progress = slot.progress
+                progressColor = NSColor(hue: slot.hue, saturation: 0.82, brightness: 1, alpha: 1)
+                needsDisplay = true
+            }
             if textLayout != layout || textOrigin != origin {
                 if textLayout?.string != text { setAccessibilityValue(text) }
                 textLayout = layout
@@ -50,6 +71,10 @@ final class SkillCooldownOverlay {
     }
 
     private let settings: SkillCooldownSettings
+    /// 遮罩关闭时保留技能计时，只移除游戏上方的浮窗。
+    var allowsDisplay = true {
+        didSet { if !allowsDisplay { detach() } }
+    }
     private var panel: NSPanel?
     private var badges: [Badge] = []
 
@@ -57,9 +82,9 @@ final class SkillCooldownOverlay {
         self.settings = settings
     }
 
-    func render(remaining: [Double], offsetY: Double, imageSize: CGSize, window: CGRect) {
-        guard settings[.scale] > 0, let screenTop = NSScreen.screens.first?.frame.maxY,
-              !settings.hideWhenZero || remaining.contains(where: { $0 > 0 }) else { hide(); return }
+    func render(slots: [SkillCooldownSlot], offsetY: Double, slotGap: Double, imageSize: CGSize, window: CGRect) {
+        guard allowsDisplay, settings[.scale] > 0, let screenTop = NSScreen.screens.first?.frame.maxY,
+              !settings.hideWhenZero || slots.contains(where: { $0.remaining > 0 }) else { hide(); return }
         let frame = CGRect(x: window.minX, y: screenTop - window.maxY, width: window.width, height: window.height)
         let panel = panel ?? makePanel()
         if panel.frame != frame { panel.setFrame(frame, display: false) }
@@ -70,7 +95,9 @@ final class SkillCooldownOverlay {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 22 * unit, weight: .semibold)
         let format = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.fractionLength(1))
         let minimumTextWidth = (88.8.formatted(format) as NSString).size(withAttributes: [.font: font]).width
-        let x = window.width - (1920 - settings[.x]) * scale * pointsPerPixel
+        // 旧设置记录的是左上角，按原版 74×36 的尺寸换算到中心，缩放时保持头像锚点不动。
+        let x = window.width - (1920 - settings[.x] - 37) * scale * pointsPerPixel
+        let gap = settings.slotSpacing(measured: slotGap)
         let normalText = settings.color(.textNormal)
         let normalBackground = settings.color(.backgroundNormal)
         let readyText = settings.color(.textReady)
@@ -78,15 +105,14 @@ final class SkillCooldownOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (i, badge) in badges.enumerated() {
-            let seconds = remaining[i]
-            badge.isHidden = settings.hideWhenZero && seconds <= 0
+            let slot = slots[i]
+            badge.isHidden = settings.hideWhenZero && slot.remaining <= 0
             guard !badge.isHidden else { continue }
-            let displayed = (seconds * 10).rounded() / 10
-            let ready = displayed < 0.8
-            let y = (settings[.y] + offsetY + Double(i) * settings[.gap]) * scale / imageSize.height
-            badge.update(displayed.formatted(format), font: font, foreground: ready ? readyText : normalText,
-                         background: ready ? readyBackground : normalBackground, unit: unit,
-                         minimumTextWidth: minimumTextWidth, topLeft: CGPoint(x: x, y: frame.height * (1 - y)),
+            let y = (settings[.y] + 18 + offsetY + Double(i) * gap) * scale / imageSize.height
+            badge.update(slot.displayed.formatted(format), slot: slot, font: font,
+                         foreground: slot.ready ? readyText : normalText,
+                         background: slot.ready ? readyBackground : normalBackground, unit: unit,
+                         minimumTextWidth: minimumTextWidth, center: CGPoint(x: x, y: frame.height * (1 - y)),
                          backingScale: panel.backingScaleFactor)
         }
         CATransaction.commit()

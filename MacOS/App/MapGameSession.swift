@@ -65,6 +65,13 @@ final class MapGameSession {
         try await keys([code], duration)
     }
 
+    /// 路线上的自动拾取与实时拾取共用手柄按键，不改变路线的其他输入。
+    func pickWithController() async throws -> Bool {
+        try checkForeground()
+        guard PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else { throw MapRouteError("手柄拾取仅支持原神窗口。") }
+        return try await PlayCoverGame.tapControllerPick(in: app, layout: .selected()) != nil
+    }
+
     /// 按住纳西妲战技并转动一周，最后释放键盘事件。
     func holdSkillAndSweep() async throws {
         try await withKeys([kVK_ANSI_E]) {
@@ -132,6 +139,15 @@ final class MapGameSession {
             throw MapRouteError("请将鼠标放在原神窗口内，再执行含攻击的路线。")
         }
         try await pressMouse(at: point, button: .left, down: .leftMouseDown, up: .leftMouseUp, hold: hold)
+    }
+
+    /// 莉奈娅向下蓄力挖矿后，按鼠标中键复位镜头。
+    func resetMiningView() async throws {
+        try checkForeground()
+        guard let point = CGEvent(source: nil)?.location, try windowBounds().contains(point) else {
+            throw MapRouteError("请将鼠标放在原神窗口内，再复位挖矿镜头。")
+        }
+        try await pressMouse(at: point, button: .center, down: .otherMouseDown, up: .otherMouseUp, hold: .milliseconds(75))
     }
 
     /// 鱼饵菜单由右键打开，按键释放仍绑定当前游戏进程。

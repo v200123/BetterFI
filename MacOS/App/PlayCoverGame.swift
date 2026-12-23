@@ -3,6 +3,28 @@ import Carbon.HIToolbox
 import CoreGraphics
 @preconcurrency import ScreenCaptureKit
 
+/// 对应原神 macOS 设置中「游戏控制 → 控制方案」，只影响手柄仿真。
+enum ControllerKeyboardLayout: String, CaseIterable, Sendable {
+    /// 仅键盘，面键集中在空格和 V、B、N。
+    case keyboardOnly
+    /// 键盘和鼠标，保留原有的面键和肩键布局。
+    case keyboardMouse
+
+    /// 各功能共享同一份 BetterFI 偏好，不改动游戏或系统设置。
+    static let storageKey = "ControllerKeyboardLayout"
+
+    /// 与系统面板一致的方案名称。
+    var title: String { self == .keyboardOnly ? "仅键盘" : "键盘和鼠标" }
+
+    /// 新配置优先。旧版只保存了七圣的 Y 键，未设置时保留原先的键鼠方案。
+    static func selected(in defaults: UserDefaults = .standard) -> Self {
+        if let value = defaults.string(forKey: storageKey), let layout = Self(rawValue: value) {
+            return layout
+        }
+        return defaults.string(forKey: "TcgYKeyboardKey") == "B" ? .keyboardOnly : .keyboardMouse
+    }
+}
+
 /// 通过系统接口定位游戏、截取独立窗口和投递一次前台按键。
 @MainActor
 enum PlayCoverGame {
@@ -76,29 +98,29 @@ enum PlayCoverGame {
         return nil
     }
 
-    /// 通过 Launch Services 启动用户选择的 .app，并等待应用完成注册。
-    static func launch(at url: URL) async throws {
-        guard url.pathExtension.lowercased() == "app",
-              FileManager.default.fileExists(atPath: url.path) else {
-            throw failure("所选原神应用已不可用，请重新选择 .app 文件。")
-        }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
-            }
-        }
+    /// 自动检测、手选路径和外部任务使用同一份原神应用白名单。
+    static func gameIdentifier(at url: URL) -> String? {
+        guard url.isFileURL, url.pathExtension.lowercased() == "app",
+              FileManager.default.fileExists(atPath: url.path),
+              let identifier = Bundle(url: url)?.bundleIdentifier,
+              gameBundleIDs.contains(identifier) else { return nil }
+        return identifier
     }
 
-    /// 应用启动后由 Launch Services 异步注册进程，因此轮询等待原神可用。
-    static func waitForRunning(timeout: Duration = .seconds(30)) async throws -> NSRunningApplication {
+    /// 只跟随 Launch Services 返回的进程，避免另一服同时运行时接错窗口。
+    static func launch(at url: URL) async throws -> NSRunningApplication {
+        guard let identifier = gameIdentifier(at: url) else {
+            throw failure("请在首页选择 PlayCover 安装的原神或 Genshin Impact 应用。")
+        }
+        try Task.checkCancellation()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
+        let deadline = clock.now + .seconds(30)
+        while clock.now < deadline && !app.isTerminated {
             try Task.checkCancellation()
-            if let app = running { return app }
+            if app.bundleIdentifier == identifier { return app }
             try await Task.sleep(for: .milliseconds(100))
         }
         throw failure("启动原神失败或等待超时。请确认所选 .app 能够正常启动。")
@@ -138,10 +160,15 @@ enum PlayCoverGame {
         }
     }
 
-    /// 选窗时主动申请屏幕录制权限，与启动截图器使用相同的权限提示。
+    /// 同名应用可能使用不同签名，手动添加时给出当前运行的应用路径。
+    static func permissionFailure(_ pane: String) -> NSError {
+        failure("请在「系统设置 → 隐私与安全 → \(pane)」点「＋」添加并允许当前应用\n\(Bundle.main.bundleURL.path)\n授权后请退出并重新打开 BetterFI。")
+    }
+
+    /// 仅在用户主动申请、选窗、启动截图器或执行截图任务时申请录屏权限。
     static func requireScreenAccess() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw failure("请在「隐私与安全性 → 屏幕录制」授权 BetterFI，重新打开后再试。")
+            throw permissionFailure("录屏与系统录音")
         }
     }
 
@@ -161,8 +188,6 @@ enum PlayCoverGame {
     }
 
     static func capture(processID: pid_t, windowID: CGWindowID? = nil) async throws -> CGImage {
-        guard CGPreflightScreenCaptureAccess() else { throw failure("缺少屏幕录制授权，无法截取游戏窗口。") }
-
         do {
             guard let source = try await findWindow(processID: processID, windowID: windowID) else {
                 throw CaptureUnavailable()
@@ -186,6 +211,8 @@ enum PlayCoverGame {
     /// 严格按 ID 选窗时允许任意尺寸；优先 ID 仅在它符合游戏尺寸时采用。
     static func findWindow(processID: pid_t, windowID: CGWindowID? = nil,
                            preferredGameWindowID: CGWindowID? = nil) async throws -> WindowSource? {
+        // 截图器重连和任务重试时权限可能已被撤销，禁止在枚举窗口时隐式申请。
+        guard CGPreflightScreenCaptureAccess() else { throw failure("缺少屏幕录制授权，无法截取游戏窗口。") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let sources = content.windows.compactMap { window -> WindowSource? in
             guard let owner = window.owningApplication, owner.processID == processID,
@@ -212,10 +239,12 @@ enum PlayCoverGame {
     }
 
     /// 按捕获窗口 ID 读取实际边界。全屏标题栏等同进程辅助窗口也可能排在游戏画面前面。
-    static func windowBounds(_ id: CGWindowID, processID: pid_t) -> CGRect? {
+    /// 遮罩要求窗口可见，最小化或切换空间时不沿用之前的屏幕坐标。
+    static func windowBounds(_ id: CGWindowID, processID: pid_t, requireOnscreen: Bool = false) -> CGRect? {
         guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let info = windows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }),
               info[kCGWindowOwnerPID as String] as? pid_t == processID,
+              !requireOnscreen || info[kCGWindowIsOnscreen as String] as? Bool == true,
               let raw = info[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
               !bounds.isEmpty else { return nil }
@@ -253,6 +282,66 @@ enum PlayCoverGame {
         }
         onKeyDown?(.now)
         try await Task.sleep(for: holdDuration)
+    }
+
+    /// iPad 应用的 macOS「手柄模拟」将这些键转发到游戏的手柄输入。
+    enum EmulatedControllerButton: String {
+        case south = "A"
+        case east = "B"
+        /// 原神的手柄拾取提示对应左侧的蓝色 X 键。
+        case west = "X"
+        /// 邀约右下角的跳过提示对应手柄上方的面键。
+        case north = "Y"
+        /// 七圣召唤的左肩键展开手牌。
+        case leftShoulder = "LB"
+        /// 七圣召唤的右肩键打开技能栏。
+        case rightShoulder = "RB"
+        case up = "方向键上"
+        case down = "方向键下"
+        case left = "方向键左"
+        case right = "方向键右"
+        case stickUp = "左摇杆上"
+        case stickDown = "左摇杆下"
+        case stickLeft = "左摇杆左"
+        case stickRight = "左摇杆右"
+
+        /// 发送、设置预览和日志共用键码及键名。「仅键盘」下 R 是右扳机，右肩键应发 E。
+        func key(for layout: ControllerKeyboardLayout) -> (code: Int, name: String) {
+            switch self {
+            case .south: return (kVK_Space, "空格")
+            case .east: return layout == .keyboardOnly ? (kVK_ANSI_N, "N") : (kVK_ANSI_F, "F")
+            case .west: return layout == .keyboardOnly ? (kVK_ANSI_V, "V") : (kVK_ANSI_Q, "Q")
+            case .north: return layout == .keyboardOnly ? (kVK_ANSI_B, "B") : (kVK_ANSI_E, "E")
+            case .leftShoulder: return layout == .keyboardOnly ? (kVK_ANSI_Q, "Q") : (kVK_Tab, "Tab")
+            case .rightShoulder: return layout == .keyboardOnly ? (kVK_ANSI_E, "E") : (kVK_ANSI_R, "R")
+            case .up: return (kVK_UpArrow, "↑")
+            case .down: return (kVK_DownArrow, "↓")
+            case .left: return (kVK_LeftArrow, "←")
+            case .right: return (kVK_RightArrow, "→")
+            case .stickUp: return (kVK_ANSI_W, "W")
+            case .stickDown: return (kVK_ANSI_S, "S")
+            case .stickLeft: return (kVK_ANSI_A, "A")
+            case .stickRight: return (kVK_ANSI_D, "D")
+            }
+        }
+    }
+
+    /// 在原神仍处于前台时按下一个手柄按钮，保持两帧左右后松开。
+    static func tapController(_ button: EmulatedControllerButton, in app: NSRunningApplication,
+                              holdDuration: Duration = .milliseconds(65)) async throws {
+        try await tap(button.key(for: .selected()).code, in: app, holdDuration: holdDuration)
+    }
+
+    /// 拾取重试时延长按压。返回实际投递的键名，让浮层与控制方案一致。
+    static func tapControllerPick(in app: NSRunningApplication, layout: ControllerKeyboardLayout,
+                                  retry: Bool = false) async throws -> String? {
+        let key = EmulatedControllerButton.west.key(for: layout)
+        // 避免撞上用户手动拾取或系统组合键。移动时仍可以拾取。
+        guard !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(key.code)),
+              CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+        else { return nil }
+        try await tap(key.code, in: app, holdDuration: .milliseconds(retry ? 150 : 65))
+        return key.name
     }
 
     /// 在前台游戏窗口发送一次滚轮事件，供拾取列表溢出时翻阅后续物品。

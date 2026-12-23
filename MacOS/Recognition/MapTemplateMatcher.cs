@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
@@ -22,6 +23,12 @@ internal sealed class MapTemplateMatcher : IDisposable
     private Mat? _overlayTerrain;
     /// <summary>遮罩继续定位时，后台至多解码一张精修用的底图。</summary>
     private (Layer Layer, Task<Mat> Image)? _overlayLoad;
+    /// <summary>分层地图仅缓存一个候选区域，任何时候最多执行一次后台搜索。</summary>
+    private (Layer Layer, MapFeatureMatcher Features)? _overlayFloor;
+    /// <summary>小地图离开地表时按缩略图选择候选，不让解码底图阻塞方位绘制。</summary>
+    private Task<(Layer Layer, MapFeatureMatcher Features)?>? _floorSearch;
+    /// <summary>室内小地图可能没有收录，限制全图层扫描频率。</summary>
+    private long? _lastFloorSearch;
 
     /// <summary>仅索引清单，匹配时按需解码对应图层，控制大地图的内存占用。</summary>
     public MapTemplateMatcher(string directory)
@@ -252,6 +259,115 @@ internal sealed class MapTemplateMatcher : IDisposable
         return _cachedExact;
     }
 
+    /// <summary>缩略图只用于筛选候选。必须由当前帧重新匹配出可靠的旋转、缩放和位置才能绘制点位。</summary>
+    public (Mat Transform, Point2d Origin, double Scale)? MatchOverlayFloor(Mat gray, Mat mask)
+    {
+        if (_floorSearch is { IsCompleted: true } pending)
+        {
+            _floorSearch = null;
+            if (pending.GetAwaiter().GetResult() is { } found)
+            {
+                _overlayFloor?.Features.Dispose();
+                _overlayFloor = found;
+            }
+        }
+        if (_overlayFloor is { } floor)
+        {
+            var match = floor.Features.Match(gray, mask, null, 0.25, 6, MapFeatureMatcher.Projection.Rotating);
+            if (match is not null)
+                return (match, new Point2d(floor.Layer.Left, floor.Layer.Top), floor.Layer.Scale);
+        }
+        if (_floorSearch is not null || (_lastFloorSearch is { } last && Stopwatch.GetElapsedTime(last).TotalSeconds < 5))
+            return null;
+
+        // 只保留已经裁好的小地图副本。没有纹理的过场画面不参与分层搜索。
+        Cv2.MeanStdDev(gray, out _, out var deviation, mask);
+        if (deviation.Val0 < 8)
+            return null;
+        _lastFloorSearch = Stopwatch.GetTimestamp();
+        var sample = gray.Clone();
+        _floorSearch = Task.Run(() =>
+        {
+            using (sample)
+            {
+                try
+                {
+                    return FindOverlayFloor(sample);
+                }
+                catch (Exception error) when (error is OpenCVException or IOException)
+                {
+                    // 可选图层损坏时仍保留地表定位、方位与主播标记。
+                    return null;
+                }
+            }
+        });
+        return null;
+    }
+
+    /// <summary>锁北时比较触屏与桌面常见视野。裁掉外围 HUD，只用相关度较高的候选建立局部特征索引。</summary>
+    private (Layer Layer, MapFeatureMatcher Features)? FindOverlayFloor(Mat sample)
+    {
+        using var touch = Resize(sample, 70, InterpolationFlags.Area);
+        using var desktop = Resize(sample, RoughSize, InterpolationFlags.Area);
+        using var touchCenter = new Mat(touch, new Rect(17, 17, 36, 36));
+        using var desktopCenter = new Mat(desktop, new Rect(13, 13, 26, 26));
+        using var scores = new Mat();
+        var best = 0.65;
+        Layer? candidate = null;
+        var focus = new Point();
+        foreach (var layer in _layers)
+        {
+            if (!layer.LayerId.StartsWith("LayeredMap_", StringComparison.Ordinal)
+                && !layer.LayerId.StartsWith("City_", StringComparison.Ordinal))
+                continue;
+            using var preview = Cv2.ImRead(layer.ColorPath, ImreadModes.Grayscale);
+            Compare(touchCenter);
+            Compare(desktopCenter);
+
+            // 原版彩色缩略图的一个像素对应精细灰度图的五个像素。
+            void Compare(Mat center)
+            {
+                if (preview.Width < center.Width || preview.Height < center.Height)
+                    return;
+                Cv2.MatchTemplate(preview, center, scores, TemplateMatchModes.CCoeffNormed);
+                Cv2.MinMaxLoc(scores, out _, out var score, out _, out var point);
+                if (!double.IsFinite(score) || score <= best)
+                    return;
+                best = score;
+                candidate = layer;
+                focus = new Point((point.X + center.Width / 2) * 5, (point.Y + center.Height / 2) * 5);
+            }
+        }
+        if (candidate is null || !File.Exists(candidate.GrayPath))
+            return null;
+        var features = new MapFeatureMatcher(Path.ChangeExtension(candidate.GrayPath, null), candidate.GrayPath, focus);
+        return (candidate, features);
+    }
+
+    /// <summary>用本地图层生成离线样本，验证后台候选不能在另一张不相关的画面上直接显示。</summary>
+    internal static void CheckOverlayFloor(string directory)
+    {
+        using var matcher = new MapTemplateMatcher(directory);
+        using var ruins = Cv2.ImRead(Path.Combine(directory, "LayeredMap_3390402_gray.webp"), ImreadModes.Grayscale);
+        using var region = new Mat(ruins, new Rect(317, 264, 350, 350));
+        using var sample = Resize(region, 212, InterpolationFlags.Area);
+        using var mask = new Mat(sample.Size(), MatType.CV_8UC1, Scalar.Black);
+        Cv2.Circle(mask, new Point(106, 106), 72, Scalar.White, -1);
+        Cv2.Circle(mask, new Point(106, 106), 16, Scalar.Black, -1);
+        if (matcher.MatchOverlayFloor(sample, mask) is not null || matcher._floorSearch is null)
+            throw new InvalidOperationException("首次分层搜索没有异步执行。");
+        matcher._floorSearch.GetAwaiter().GetResult();
+        var match = matcher.MatchOverlayFloor(sample, mask)
+            ?? throw new InvalidOperationException("未能按当前画面复核分层地图。");
+        using var transform = match.Transform;
+        var p = MapFeatureMatcher.Project(transform, 105.5, 105.5);
+        using var blank = new Mat(sample.Size(), MatType.CV_8UC1, Scalar.All(80));
+        if (double.Hypot(match.Origin.X - p.X / match.Scale - 3368.5, match.Origin.Y - p.Y / match.Scale - 2341) > 2
+            || matcher.MatchOverlayFloor(blank, mask) is not null)
+            throw new InvalidOperationException("分层地图坐标或空白帧拒绝异常。");
+        Console.WriteLine("地下小地图候选筛选、坐标复核和空白帧拒绝校验通过。");
+    }
+
     /// <summary>生成与原版采样尺寸一致的模板副本。</summary>
     private static Mat Resize(Mat source, int side, InterpolationFlags interpolation)
     {
@@ -269,6 +385,12 @@ internal sealed class MapTemplateMatcher : IDisposable
 
     public void Dispose()
     {
+        _overlayFloor?.Features.Dispose();
+        if (_floorSearch is { } search)
+        {
+            _floorSearch = null;
+            search.GetAwaiter().GetResult()?.Features.Dispose();
+        }
         _cachedExact?.Dispose();
         _cachedColor?.Dispose();
         _overlayTerrain?.Dispose();

@@ -128,13 +128,29 @@ enum WindowsViews {
         guard let directory = Bundle.main.resourceURL?.appendingPathComponent("WindowsUI"),
               let document = XamlDocumentParser.read(directory.appendingPathComponent(path + ".xaml")) else { return nil }
         if path == "View/Pages/HomePage" {
+            // PlayCover 只连接本机游戏窗口，保留普通横幅和截图器。
+            removeSettingsRows(in: document.first("StackPanel"), bindings: [
+                "CloudWebInstanceDisplayName", "OpenCloudWebInstanceWindowCommand", "OpenChildSessionWindowCommand"
+            ])
             adaptHomeCaptureSettings(in: document)
             adaptHomeStartSettings(in: document)
+            adaptHomeControllerMode(in: document)
         } else if path == "View/Pages/ScriptControlPage" {
             adaptScriptControlSidebar(in: document)
+        } else if path == "View/Pages/CommonSettingsPage" {
+            adaptCommonSettings(in: document)
+            adaptExternalAccess(in: document)
+            adaptControllerSettings(in: document)
+            adaptMaskWindowSettings(in: document)
+            adaptDeveloperSettings(in: document)
+        } else if path == "View/Pages/NotificationSettingsPage" {
+            removeSettingsRows(in: document.first("StackPanel"), bindings: ["Config.NotificationConfig.WindowsUwpNotificationEnabled"])
+        } else if path == "View/Pages/KeyBindingsSettingsPage" {
+            removeSettingsRows(in: document.first("Grid"), bindings: ["FetchFromRegistryCommand"])
         } else if path == "View/Pages/TriggerSettingsPage" {
             adaptTriggerSettings(in: document)
         } else if path == "View/Pages/TaskSettingsPage" {
+            adaptTcgSettings(in: document)
             adaptMusicGameSettings(in: document)
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
             adaptPickRuleWindow(in: document)
@@ -142,6 +158,123 @@ enum WindowsViews {
         applyProductName(to: document)
         documents[path] = document
         return document
+    }
+
+    /// Mac 使用菜单栏和前台输入，移除托盘、Win32 窗口控制、系统通知及 WGC 截图设置。
+    private static func adaptCommonSettings(in document: XamlElement) {
+        guard let panel = document.first("StackPanel") else { return }
+        removeSettingsRows(in: panel, bindings: ["Config.CommonConfig.ExitToTray"])
+        guard let other = panel.content.first(where: { card in
+            card.first { XamlElement.binding($0["IsChecked"]) == "Config.OtherConfig.WindowClassDetectPreferred" } != nil
+        }) else { return }
+        let hint = other.property("Header")?.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }
+        hint?.attributes["Text"] = "{i18n:T 服务器时区、图标识别和 OCR 配置}"
+        removeSettingsRows(in: other.content.first { $0.name == "StackPanel" }, bindings: [
+            "Config.OtherConfig.WindowClassDetectPreferred", "Config.OtherConfig.RestoreFocusOnLostEnabled",
+            "Config.OtherConfig.SuppressWindowsNotificationsDuringSoloTask", "Config.DisableInputMonitor",
+            "Config.WgcMinUpdateIntervalMs", "Config.WgcV2UseCpuConvert"
+        ])
+    }
+
+    /// 保留原卡片标题、图标和展开状态，使用原生控件管理本机服务、端口和访问令牌。
+    private static func adaptExternalAccess(in document: XamlElement) {
+        guard let card = document.first(where: { node in
+            node.name == "CardExpander" && node.first(where: {
+                XamlElement.binding($0["IsChecked"]) == "Config.ExternalAccessConfig.McpEnabled"
+            }) != nil
+        }), let index = card.children.firstIndex(where: { $0.name == "StackPanel" }) else { return }
+        let hint = card.property("Header")?.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }
+        hint?.attributes["Text"] = "{i18n:T 仅限本机，支持 AI 客户端通过 MCP 连接}"
+        card.attributes["ContentPadding"] = "16"
+        card.children[index] = XamlElement(id: card.children[index].id, name: "macOS:ExternalAccessControl", attributes: [:])
+    }
+
+    /// 保留原版开发者入口和目录链接，说明游戏窗口限制与 Mac 奖励调试图的范围。
+    private static func adaptDeveloperSettings(in document: XamlElement) {
+        guard let card = document.first(where: { node in
+            node.name == "CardExpander" && node.first(where: {
+                XamlElement.binding($0["Command"]) == "OpenRecognitionTemplateEditorFromImageCommand"
+            }) != nil
+        }), let stack = card.content.first(where: { $0.name == "StackPanel" }) else { return }
+        for row in stack.content {
+            let hint = row.children.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }
+            if let toggle = row.first("ToggleSwitch") {
+                toggle.attributes["AutomationProperties.Name"] = XamlElement.display(row.first("TextBlock")?["Text"])
+                switch XamlElement.binding(toggle["IsChecked"]) {
+                case "Config.CommonConfig.ScreenshotEnabled":
+                    adaptScreenshotDirectory(hint, binding: "GameScreenshotDirectory",
+                                             detail: "启动截图器并切回原神，用快捷键保存原尺寸 PNG。")
+                case "Config.CommonConfig.ScreenshotUidCoverEnabled":
+                    hint?.attributes["Text"] = "{i18n:T 保存前用白色遮盖截图右下角的 UID 区域，不改变游戏画面。}"
+                case "Config.CommonConfig.RewardRecognitionScreenshotEnabled":
+                    adaptScreenshotDirectory(hint, binding: "RewardScreenshotDirectory",
+                                             detail: "识别到中文奖励页时自动保存带卡片框的奖励区域，不统计物品数量。")
+                default: break
+                }
+            } else if let button = row.first("Button") {
+                if XamlElement.binding(button["Command"]) == "GoToHotKeyPageCommand" {
+                    button.attributes["Content"] = "{Binding GameScreenshotShortcutText, Mode=OneWay}"
+                    hint?.attributes["Text"] = "{i18n:T 在快捷键页面设置「游戏截图」，支持组合键和鼠标侧键。}"
+                } else {
+                    hint?.attributes["Text"] = "{i18n:T 选择本地图片，框选模板与搜索范围，导出 PNG 和 Recognition.json。}"
+                }
+            }
+        }
+    }
+
+    /// 保留原有的 Finder 链接，在它旁边独立提供更改和重置操作。路径仅展示，不能双向回写。
+    private static func adaptScreenshotDirectory(_ hint: XamlElement?, binding: String, detail: String) {
+        guard let hint, let description = hint.first("Run"), let open = hint.first("Hyperlink"),
+              let path = open.first("Run") else { return }
+        description.attributes["Text"] = "{i18n:T \(detail)}"
+        path.attributes["Text"] = "{Binding \(binding), Mode=OneWay}"
+        let base = -1000 - hint.id * 10
+        hint.children = [description, XamlElement(id: base, name: "LineBreak", attributes: [:]),
+                         XamlElement(id: base - 1, name: "Run", attributes: ["Text": "{i18n:T 保存到 }"]), open]
+        for (index, action) in [("Choose", "更改目录…"), ("Reset", "恢复默认")].enumerated() {
+            let id = base - 2 - index * 3
+            let link = XamlElement(id: id, name: "Hyperlink", attributes: [
+                "Command": "{Binding \(action.0)\(binding)Command}"
+            ])
+            link.children = [XamlElement(id: id - 1, name: "Run", attributes: ["Text": "{i18n:T \(action.1)}"])]
+            hint.children.append(XamlElement(id: id - 2, name: "Run", attributes: ["Text": "    "]))
+            hint.children.append(link)
+        }
+    }
+
+    /// 复用原版遮罩总开关，Mac 运行时补上由 Windows 样式编辑器动态生成的状态和日志开关。
+    private static func adaptMaskWindowSettings(in document: XamlElement) {
+        guard let card = document.first(where: { element in
+            element.name == "CardExpander" && element.property("Header")?.first(where: {
+                XamlElement.binding($0["IsChecked"]) == "Config.MaskWindowConfig.MaskEnabled"
+            }) != nil
+        }), let header = card.property("Header"),
+            let stack = card.content.first(where: { $0.name == "StackPanel" }) else { return }
+        header.first("ToggleSwitch")?.attributes["AutomationProperties.Name"] = "启用遮罩窗口"
+        let hint = header.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }
+        hint?.attributes["Text"] = "{i18n:T 连接截图器并切回原神后显示状态、日志及识别结果。立即生效，关闭后自动化任务仍会运行。}"
+        let items = [("ShowStatus", "显示任务状态栏"), ("ShowLogBox", "显示最近两条任务日志")]
+        for (index, item) in items.enumerated() {
+            stack.children.insert(XamlElement(id: -107 - index, name: "ui:ToggleSwitch", attributes: [
+                "Content": "{i18n:T \(item.1)}", "Margin": "16,12,16,4",
+                "IsChecked": "{Binding Config.MaskWindowConfig.\(item.0), Mode=TwoWay}"
+            ]), at: index)
+        }
+    }
+
+    /// 在「通用功能设置」的按键绑定前放置手柄适配，不改变 Windows 原版页面。
+    private static func adaptControllerSettings(in document: XamlElement) {
+        guard let stack = document.content.first(where: { $0.name == "StackPanel" }) else { return }
+        let bindings = stack.children.firstIndex { card in
+            card.first { XamlElement.binding($0["Command"]) == "OpenKeyBindingsWindowCommand" } != nil
+        }
+        // 上游若移除按键绑定，仍可从设置页访问手柄配置。
+        let card = XamlElement(id: -105, name: "ui:CardExpander", attributes: [
+            "Header": "{i18n:T 手柄适配}", "Icon": "{ui:SymbolIcon XboxController24}",
+            "Margin": "0,0,0,12", "ContentPadding": "16,0,16,16", "IsExpanded": "True"
+        ])
+        card.children = [XamlElement(id: -106, name: "macOS:ControllerSettingsControl", attributes: [:])]
+        stack.children.insert(card, at: bindings ?? stack.children.endIndex)
     }
 
     /// 界面资源仍来自上游 XAML，只替换 macOS 展示给用户的品牌文本。
@@ -184,6 +317,16 @@ enum WindowsViews {
         }
     }
 
+    /// 首页截图器下方单独放置开关，不影响 Windows 页面，也不依赖截图器的展开状态。
+    private static func adaptHomeControllerMode(in document: XamlElement) {
+        guard let panel = document.content.first(where: { $0.name == "StackPanel" }) else { return }
+        let capture = panel.children.firstIndex { row in
+            row.first { XamlElement.binding($0["EnableCommand"]) == "StartTriggerCommand" } != nil
+        }
+        let control = XamlElement(id: -109, name: "macOS:ControllerModeControl", attributes: ["Margin": "0,0,0,12"])
+        panel.children.insert(control, at: capture.map { $0 + 1 } ?? panel.children.endIndex)
+    }
+
     /// 启动卡片沿用原版布局，只替换平台相关的捕获设置。
     private static func adaptHomeCaptureSettings(in document: XamlElement) {
         let captureCard = document.first(where: { element in
@@ -216,14 +359,10 @@ enum WindowsViews {
             ]))
         }
 
-        if let index = settings.children.firstIndex(where: { row in
-            row.content.contains { XamlElement.binding($0["IsChecked"]) == "Config.AutoFixWin11BitBlt" }
-        }) {
-            settings.children.remove(at: index)
-            if index > 0, settings.children[index - 1].name == "Separator" {
-                settings.children.remove(at: index - 1)
-            }
-        }
+        // 识别子进程不使用 Windows 推理设备选择器或位图缓存。
+        removeSettingsRows(in: settings, bindings: [
+            "Config.AutoFixWin11BitBlt", "Config.WgcUseBitmapCache", "OpenHardwareAccelerationSettingsCommand"
+        ])
 
         for row in settings.content where row.name == "Grid" {
             for (index, control) in row.children.enumerated() {
@@ -258,6 +397,8 @@ enum WindowsViews {
             }) != nil
         }), let settings = card.content.first(where: { $0.name == "StackPanel" }) else { return }
 
+        // 窗口模式、尺寸和显示器由原生控件管理。
+        card.attributes["ShowsGameLaunchSettings"] = "True"
         for row in settings.content {
             for (index, control) in row.children.enumerated() {
                 if XamlElement.display(control["Text"]) == "原神安装位置（不支持云原神的联动启动）" {
@@ -271,29 +412,23 @@ enum WindowsViews {
             addGenshinDetectionButton(to: row)
         }
 
-        removeStartRows(
-            in: settings,
-            toggleBindings: [
-                "Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled",
-                "Config.GenshinStartConfig.StartGameWithCmd",
-                "Config.GenshinStartConfig.RecordGameTimeEnabled"
-            ],
-            elementBindings: ["Config.GenshinStartConfig.GenshinStartArgs"]
-        )
+        removeSettingsRows(in: settings, bindings: [
+            "Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled",
+            "Config.GenshinStartConfig.StartGameWithCmd",
+            "Config.GenshinStartConfig.RecordGameTimeEnabled",
+            "Config.GenshinStartConfig.GenshinStartArgs"
+        ])
     }
 
+    /// 在指定容器内按控件绑定匹配整行或整张卡片，避免依赖 Windows 文案或排列顺序。
     /// 删除整行时同步移除其前置分隔线，避免卡片末尾残留空行。
-    private static func removeStartRows(in settings: XamlElement, toggleBindings: Set<String>,
-                                        elementBindings: Set<String> = []) {
+    private static func removeSettingsRows(in settings: XamlElement?, bindings: Set<String>) {
+        guard let settings else { return }
         let rows = settings.children.indices.filter { index in
-            settings.children[index].content.contains { control in
-                if XamlElement.binding(control["IsChecked"]).map(toggleBindings.contains) == true {
-                    return true
-                }
-                return ["Text", "Content", "Value"].contains { property in
-                    XamlElement.binding(control[property]).map(elementBindings.contains) == true
-                }
-            }
+            settings.children[index].first(where: { control in
+                [control["IsChecked"], control["Text"], control["Command"]]
+                    .compactMap(XamlElement.binding).contains(where: bindings.contains)
+            }) != nil
         }
         for index in rows.reversed() {
             settings.children.remove(at: index)
@@ -327,6 +462,30 @@ enum WindowsViews {
 
     /// 移除未提供的触发入口，适配地图遮罩、传送和拾取的设置。
     private static func adaptTriggerSettings(in document: XamlElement) {
+        // 剧情简介跟随自动剧情卡片，手柄设置统一在通用功能设置中提供。
+        if let storyCard = document.first(where: { node in
+            node.name == "CardExpander" && node.property("Header")?.first(where: {
+                XamlElement.binding($0["IsChecked"]) == "Config.AutoSkipConfig.Enabled"
+            }) != nil
+        }) {
+            storyCard.attributes["ShowsStorySynopsis"] = "True"
+            // 前台剧情不提供 Windows 后台按键、自动切回或画中画。
+            removeSettingsRows(in: storyCard.content.first { $0.name == "StackPanel" }, bindings: [
+                "Config.AutoSkipConfig.RunBackgroundEnabled", "Config.AutoSkipConfig.BringGameToFrontAfterBackgroundDialogEnabled",
+                "Config.AutoSkipConfig.PictureInPictureEnabled"
+            ])
+            // 将对白间隔放在快速跳过开关下方，手柄和键鼠共用同一项设置。
+            if let stack = storyCard.content.first(where: { $0.name == "StackPanel" }),
+               let quick = stack.children.firstIndex(where: { row in
+                   row.children.contains { XamlElement.binding($0["IsChecked"]) == "Config.AutoSkipConfig.QuicklySkipConversationsEnabled" }
+               }) {
+                // 只调整 Mac 设置页的说明，保留 Windows 原始 XAML 和开关绑定。
+                let hint = stack.children[quick].children.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }
+                hint?.attributes["Text"] = "{i18n:T 关闭后暂停对白和黑屏推进，默认同时暂停自动选择回复。}"
+                stack.children.insert(XamlElement(id: -104, name: "macOS:StoryAdvanceControl",
+                                                  attributes: ["Margin": "16,0,16,16"]), at: quick + 1)
+            }
+        }
         if let container = document.first(where: { $0.children.contains(where: { $0.name == "QuestVoiceCard" }) }) {
             container.children.removeAll { $0.name == "QuestVoiceCard" }
         }
@@ -335,6 +494,9 @@ enum WindowsViews {
             $0.name == "StackPanel" && XamlElement.binding($0["IsEnabled"]) == maskEnabled
         }) {
             maskSettings.attributes.removeValue(forKey: "IsEnabled")
+            // 与点位开关并列，方位和攻略对齐不要求选中任何资源点。
+            maskSettings.children.append(XamlElement(id: -110, name: "macOS:GuideMapControl",
+                                                     attributes: ["Margin": "16,0,16,16"]))
             maskSettings.children.append(XamlElement(id: maskSettings.id * -1, name: "ui:Button", attributes: [
                 "Content": "{i18n:T 地图点位设置}",
                 "Command": "{Binding OpenMapMaskSettingsCommand}",
@@ -366,6 +528,13 @@ enum WindowsViews {
             container.children.removeAll(where: isHalfAutoFishing)
         }
         updateDescendants(in: document) { element in
+            // 手柄跳过提示位于右下角，键鼠布局才使用左上角的点击按钮。
+            if XamlElement.display(element["Text"]) == "存在跳过按钮时自动点击" {
+                return element.updating(["Text": "{i18n:T 自动跳过已读邀约剧情}"])
+            }
+            if XamlElement.display(element["Text"]) == "邀约过程中左上角存在跳过按钮时候，自动点击跳过" {
+                return element.updating(["Text": "{i18n:T 手柄模式下识别到右下角的跳过提示后按 Y，键鼠模式下点击左上角的跳过按钮。}"])
+            }
             if XamlElement.binding(element["IsChecked"]) == "Config.MapMaskConfig.MiniMapMaskEnabled" {
                 return element.updating(["IsEnabled": "{Binding \(maskEnabled)}"])
             }
@@ -393,11 +562,29 @@ enum WindowsViews {
             if let text = XamlElement.display(element["Text"]),
                text == "Paddle可识别所有文字，速度慢，消耗少；Yap可识别部分文字，快且准，消耗大" {
                 return element.updating([
-                    "Text": "{i18n:T 自动切换优先尝试 Yap，再用 Paddle 或 Apple Vision 补判。手动选择时只使用所选引擎。}"
+                    "Text": "{i18n:T 键鼠自动切换优先尝试 Yap，手动选择时只使用所选引擎。手柄拾取使用 Paddle 和 Apple Vision。}"
                 ])
             }
             return nil
         }
+    }
+
+    /// 保留原版图标与展开状态，由 Mac 任务卡统一提供对局启停、策略和截图预览。
+    private static func adaptTcgSettings(in document: XamlElement) {
+        guard let card = document.first(where: { node in
+            node.name == "CardExpander" && node.first(where: {
+                XamlElement.binding($0["SelectedItem"]) == "Config.AutoGeniusInvokationConfig.StrategyName"
+            }) != nil
+        }), let header = card.property("Header")?.first("Grid"),
+           let index = card.children.firstIndex(where: { $0.name == "StackPanel" }) else { return }
+
+        header.children.removeAll { $0.name == "SoloTaskButton" }
+        for text in header.content where text.name == "TextBlock" {
+            text.children.removeAll()
+            text.attributes["Text"] = text["Grid.Row"] == "1"
+                ? "{Binding TcgModeDescription, Mode=OneWay}" : "{i18n:T 七圣召唤}"
+        }
+        card.children[index] = XamlElement(id: card.children[index].id, name: "macOS:TcgOfflineControls", attributes: [:])
     }
 
     /// macOS 始终使用原生截图流，移除 Windows 专用的管线开关整行。
@@ -406,7 +593,7 @@ enum WindowsViews {
         guard let container = document.first(where: { $0.name == "StackPanel" && $0.children.contains(where: { row in
             row.name == "Grid" && row.children.contains(where: { XamlElement.binding($0["IsChecked"]) == binding })
         }) }) else { return }
-        removeStartRows(in: container, toggleBindings: [binding], elementBindings: [])
+        removeSettingsRows(in: container, bindings: [binding])
     }
 
     /// 独立规则窗口使用自绘标题栏，并把底部按钮固定为原版尺寸。

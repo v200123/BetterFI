@@ -4,6 +4,9 @@ import SwiftUI
 /// 将原版 TitleBar 的操作顺序、按钮尺寸和标题字体绘制到 macOS 窗口。
 struct FluentTitleBar: View {
     static var applicationTitle: String {
+        if let source = Bundle.main.object(forInfoDictionaryKey: "BetterFIUpstreamVersion") as? String {
+            return "BetterFI · 手柄版 · 上游 \(source)"
+        }
         let version = Bundle.main.object(forInfoDictionaryKey: "BetterFIWindowsVersion") as? String
         return ["BetterFI", version].compactMap { $0 }.joined(separator: " · ")
     }
@@ -15,6 +18,8 @@ struct FluentTitleBar: View {
     let source: XamlElement?
     let bridge: FluentWindowBridge
     var displayTitle: String? = nil
+    /// 在主窗口中打开兑换码列表，子窗口不承担兑换操作。
+    var openRedeem: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -51,13 +56,13 @@ struct FluentTitleBar: View {
     private func redeemCodeButton(_ button: XamlElement) -> some View {
         let icon = XamlElement.markup(button["Icon"])?.value ?? "Gift16"
         let title = XamlElement.display(button["ToolTip"]) ?? "获取兑换码信息"
-        return Button {} label: {
+        return Button { openRedeem?() } label: {
             FluentIcon(symbol: icon, size: 16)
                 .frame(width: CGFloat(Double(button["Width"] ?? "") ?? 40),
                        height: CGFloat(Double(button["Height"] ?? "") ?? 32))
         }
         .buttonStyle(FluentButtonStyle(appearance: .chrome))
-        .disabled(true)
+        .disabled(openRedeem == nil)
         .accessibilityLabel(title)
         .help(title)
     }

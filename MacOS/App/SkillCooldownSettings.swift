@@ -27,9 +27,9 @@ final class SkillCooldownSettings {
 
         var initial: Double {
             switch self {
-            case .x: 1520
-            case .y: 245
-            case .gap: 91.2
+            case .x: 1516
+            case .y: 250
+            case .gap: 96
             case .scale: 1
             }
         }
@@ -85,13 +85,6 @@ final class SkillCooldownSettings {
         }
     }
 
-    private struct Avatar: Decodable {
-        let name: String
-        let nameEn: String
-        let alias: [String]?
-        let skillCD: Double?
-    }
-
     nonisolated private static let bindingPrefix = "Config.SkillCdConfig."
     private static let defaultsPrefix = "SkillCooldown."
     private(set) var enabled = UserDefaults.standard.bool(forKey: defaultsPrefix + "Enabled")
@@ -105,12 +98,6 @@ final class SkillCooldownSettings {
         .flatMap { try? JSONDecoder().decode([Rule].self, from: $0) } ?? []
     private var numbers = UserDefaults.standard.dictionary(forKey: defaultsPrefix + "Numbers") as? [String: Double] ?? [:]
     private var colors = UserDefaults.standard.dictionary(forKey: defaultsPrefix + "Colors") as? [String: String] ?? [:]
-
-    @ObservationIgnored private lazy var avatars: [Avatar] = {
-        guard let url = Bundle.main.resourceURL?.appending(path: "SkillCooldown/combat_avatar.json"),
-              let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([Avatar].self, from: data)) ?? []
-    }()
 
     func setEnabled(_ enabled: Bool) {
         self.enabled = enabled
@@ -132,6 +119,17 @@ final class SkillCooldownSettings {
             numbers[field.rawValue] = min(max(newValue, 0), field.maximum)
             Self.save(numbers, key: "Numbers")
         }
+    }
+
+    /// 默认跟随画面实测间距，仍尊重已手动设置的计时器位置。
+    func slotSpacing(measured: Double) -> Double {
+        numbers[NumberField.gap.rawValue] == nil ? measured : self[.gap]
+    }
+
+    /// 重置布局时恢复自动测量间距，保留角色规则和颜色。
+    func restoreAutomaticSpacing() {
+        numbers.removeValue(forKey: NumberField.gap.rawValue)
+        Self.save(numbers, key: "Numbers")
     }
 
     subscript(field: ColorField) -> String {
@@ -159,7 +157,7 @@ final class SkillCooldownSettings {
 
     /// 识别姓名使用模型的类别名，备用规则同时接受原版中文名和别名。
     func fallbackSeconds(for identity: String) -> Double? {
-        let avatar = avatars.first { $0.nameEn.caseInsensitiveCompare(identity) == .orderedSame }
+        let avatar = SkillCooldownAvatar.find(identity)
         let keys = [identity, avatar?.name ?? ""] + (avatar?.alias ?? [])
         if let rule = rules.first(where: { rule in
             keys.contains { $0.caseInsensitiveCompare(rule.name) == .orderedSame }

@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="GameTask/I18n/*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20261107" />
     <PackageReference Include="OpenCvSharp4.runtime.osx.arm64" Version="4.13.0.20261107" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.21.0" />
@@ -18,6 +19,7 @@
                       GeneratePathProperty="true" Condition="'$(BetterGIMapAssetsVersion)' != ''" />
     <PackageReference Include="BetterGI.Assets.Model" Version="[$(BetterGIModelAssetsVersion)]" ExcludeAssets="all"
                       GeneratePathProperty="true" Condition="'$(BetterGIModelAssetsVersion)' != ''" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoGeniusInvokation/Model/ElementalType.cs" Link="Shared/ElementalType.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/RodNet.cs" Link="Shared/RodNet.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/RodInput.cs" Link="Shared/RodInput.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoFishing/Model/BigFishType.cs" Link="Shared/BigFishType.cs" />
@@ -36,6 +38,9 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Skip/*.json"
           TargetPath="StoryRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 保留正经、搞笑两个独立索引，简介与台词映射同源，运行时无需联网。 -->
+    <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Skip/Synopsis/DialogueSynopsis*.json"
+          TargetPath="StoryRules/Synopsis/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Other)/contentFiles/any/any/Assets/Config/Pick/default_pick_*_lists.json"
           TargetPath="PickRules/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

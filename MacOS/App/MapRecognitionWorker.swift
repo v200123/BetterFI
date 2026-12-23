@@ -24,6 +24,10 @@ actor MapRecognitionWorker {
         case skillCooldownTeam = 13
         case skillCooldownNumber = 14
         case prepareMiniMapMask = 15
+        /// 只找主界面的小地图圆框，跳过小地图底图定位。
+        case mapMaskWithHUD = 16
+        /// 两个方形裁剪区并排发送，匹配相对位置。
+        case guideMapOffset = 17
     }
 
     private let scene: MapRouteScene
@@ -47,6 +51,20 @@ actor MapRecognitionWorker {
         try await request(type, command: command, image: image)
     }
 
+    /// 仅传输两个小地图，保持左右顺序与图像坐标方向。复用地图进程，避免多加载一份索引。
+    func guideOffset(player: CGImage, guide: CGImage) async throws -> CGPoint? {
+        let side = 160
+        guard let context = CGContext(data: nil, width: side * 2, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(player, in: CGRect(x: 0, y: 0, width: side, height: side))
+        context.draw(guide, in: CGRect(x: side, y: 0, width: side, height: side))
+        guard let pair = context.makeImage() else { return nil }
+        let offset = try await request(MapMaskProjection.MiniViewport.Vector?.self, command: .guideMapOffset, image: pair)
+        return offset.map { CGPoint(x: $0.x, y: $0.y) }
+    }
+
     private func request<Result: Decodable & Sendable>(_ type: Result.Type, command: Command, image: CGImage?) async throws -> Result {
         do {
             try Task.checkCancellation()
@@ -60,7 +78,7 @@ actor MapRecognitionWorker {
 
             let timeout: Duration = switch command {
             case .skillCooldownHUD, .skillCooldownTeam, .skillCooldownNumber: .seconds(3)
-            case .interface, .quickTeleport: .seconds(5)
+            case .interface, .quickTeleport, .guideMapOffset: .seconds(5)
             default: .seconds(45)
             }
             let deadline = ContinuousClock.now + timeout

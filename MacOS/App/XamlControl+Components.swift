@@ -147,9 +147,33 @@ extension XamlControl {
                     group(header)
                 }
             } contents: {
+                if node["ShowsStorySynopsis"] == "True" {
+                    StorySynopsisControls(options: Bindable(session.model.storySettings).synopsis)
+                }
                 group(children)
+                if node["ShowsGameLaunchSettings"] == "True" {
+                    GameLaunchControls(model: session.model)
+                }
             }
         }
+    }
+
+    /// 通用设置直接绑定原来的偏好，拾取切换仍由会话清理旧的识别任务。
+    var controllerSettings: some View {
+        let model = session.model
+        return ControllerSettingsControl(
+            modeEnabled: model.controllerMode.enabled,
+            layout: Binding(get: { model.controllerLayout }, set: model.setControllerLayout),
+            confirm: Binding(get: { model.storySettings.controllerConfirm.rawValue },
+                             set: { model.setStorySetting(.controllerConfirm, value: $0) }),
+            storyEnabled: Binding(get: { model.storySettings.enabled(.controllerInput) },
+                                  set: { model.setStorySetting(.controllerInput, value: String($0)) }),
+            pickEnabled: Binding(get: { model.controllerMode.pickPreferred }, set: model.setControllerPickEnabled),
+            redeemEnabled: Binding(get: {
+                model.controllerMode.redeemPreferred(preference: model.redemption.controller, story: model.storySettings.enabled(.controllerInput))
+            }, set: { model.redemption.controller = $0 }),
+            locked: model.tcgRunning || model.redemption.running
+        )
     }
 
     @ViewBuilder func actionButton(_ options: [String: String]) -> some View {
@@ -207,6 +231,12 @@ extension XamlControl {
             return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
                     session.action(path, page: page), nil)
         case "SoloTaskButton":
+            if XamlElement.binding(options["State"]) == "SoloTaskStates[redeem_code]" {
+                if session.model.redemption.running {
+                    return ("停止", "{ui:SymbolIcon Dismiss24}", false, { session.model.stopRedemption() }, nil)
+                }
+                return ("启动", "{ui:SymbolIcon Play24}", false, { session.dialog = .redeem }, nil)
+            }
             guard let mode = XamlElement.binding(options["State"]).flatMap(MusicAlbumTask.Mode.init(rawValue:)) else {
                 return ("启动", "{ui:SymbolIcon Play24}", false, nil, nil)
             }
@@ -253,7 +283,7 @@ extension XamlControl {
                 if label == nil, !children.isEmpty { group(children) }
             }
             .toggleStyle(FluentToggleStyle(shape: style))
-            .accessibilityLabel(label ?? "开关")
+            .accessibilityLabel(options["AutomationProperties.Name"] ?? label ?? "开关")
             .disabled(mapped == nil || (binding == "Config.AutoPickConfig.Enabled" &&
                                         session.model.isBusy && !session.model.isAutoPicking))
             .help(binding.map(AutoStorySettings.deferredBindings.contains) == true ? "P1 待实现" : mapped == nil ? "未移植" : "")
@@ -351,15 +381,24 @@ extension XamlControl {
             .disabled(menu.values.isEmpty)
         } else if selectedBinding == "Config.AutoPickConfig.OcrEngine" {
             let engines = PickOCREngine.allCases
+            // 手柄使用固定的自动识别策略，保留用户为键鼠模式选择的引擎。
+            let controller = session.model.controllerPickEnabled
+            let engine = controller ? PickOCREngine.automatic : session.model.pickOCREngine
             FluentComboBox(title: "自动拾取文字识别引擎", options: engines.map(\.label),
-                           selection: session.model.pickOCREngine.label, style: buttonStyle(options)) { label in
+                           selection: engine.label, style: buttonStyle(options)) { label in
                 if let engine = engines.first(where: { $0.label == label }) {
                     session.model.setPickOCREngine(engine)
                 }
             }
+            .disabled(controller)
+            .help(controller ? "手柄拾取自动使用 Paddle 和 macOS Vision" : "")
         } else if selectedBinding == "Config.AutoPickConfig.PickKey" {
-            FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
-                session.model.setAutoPickKey(key)
+            if session.model.controllerPickEnabled {
+                Text(session.model.pickPromptLabel).frame(maxWidth: .infinity, minHeight: 32)
+            } else {
+                FluentKeyPicker(keys: GameProbeModel.autoPickKeys, selection: session.model.autoPickKey) { key in
+                    session.model.setAutoPickKey(key)
+                }
             }
         } else if selectedBinding == "Config.AutoMusicGameConfig.MusicLevel" {
             let settings = session.model.musicAlbumSettings

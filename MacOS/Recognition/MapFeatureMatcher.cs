@@ -17,7 +17,7 @@ internal sealed class MapFeatureMatcher : IDisposable
     private readonly Dictionary<(int X, int Y), List<int>> _blocks = new();
 
     /// <summary>读取原版预计算特征，或对小地图场景的资源图在内存中创建特征。</summary>
-    public MapFeatureMatcher(string prefix, string? imagePath)
+    public MapFeatureMatcher(string prefix, string? imagePath, Point? focus = null)
     {
         _descriptors = new Mat();
         try
@@ -31,7 +31,17 @@ internal sealed class MapFeatureMatcher : IDisposable
             else if (imagePath is not null)
             {
                 using var image = Cv2.ImRead(imagePath, ImreadModes.Grayscale);
-                _sift.DetectAndCompute(image, null, out _points, _descriptors);
+                // 分层小地图只为粗定位周围的区域建索引，避免在后台对整张高清图构建特征金字塔。
+                var bounds = new Rect(0, 0, image.Width, image.Height);
+                var area = focus is { } p ? new Rect(p.X - 512, p.Y - 512, 1024, 1024) & bounds : bounds;
+                using var patch = new Mat(image, area);
+                _sift.DetectAndCompute(patch, null, out _points, _descriptors);
+                // 后续投影仍使用完整图层的像素坐标。
+                if (area.X != 0 || area.Y != 0)
+                {
+                    for (var i = 0; i < _points.Length; i++)
+                        _points[i].Pt += new Point2f(area.X, area.Y);
+                }
             }
             else
             {

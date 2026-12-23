@@ -7,7 +7,13 @@ final class MapMaskOverlay {
     /// 覆盖跟踪中偶发丢帧和下一次识别的时间，同时限制旧点位在移动中的保留时间。
     private static let movingMiniMapLifetime: Duration = .milliseconds(350)
     private let model: MapMaskModel
+    /// 总开关只控制绘制，关闭时同时撤下点位详情和鼠标热区。
+    var allowsDisplay = true {
+        didSet { if !allowsDisplay { hide() } }
+    }
     private let canvas = MapMaskCanvas()
+    /// 方位锚点只接受通过时效和前台检查的画面，独立于点位与视频投影。
+    private var compassAnchor = MapMaskProjection.CompassAnchor()
     private var panel: NSPanel?
     private var detailPanel: NSPanel?
     private var detailPointID: Int?
@@ -16,26 +22,27 @@ final class MapMaskOverlay {
     private var targetBounds: CGRect?
     private var visibleUntil: ContinuousClock.Instant?
     private var isCurrentCapture: (@MainActor () -> Bool)?
+    /// 当前主播标记对应的视频源，换源后立即撤下旧位置。
+    private var guideRevision: UInt64?
 
     init(model: MapMaskModel) {
         self.model = model
-        canvas.onMarker = { [weak self] id, hide, location in
-            guard let self else { return }
-            if hide {
-                model.hide(id)
-                canvas.markers.removeAll { $0.id == id }
-                if detailPointID == id { closeDetail() }
+        canvas.onMarker = { [weak self] hits, hide in
+            guard let self, let anchor = hits.first else { return }
+            if hits.count > 1 {
+                showSelection(hits, anchor: anchor, hide: hide)
             } else {
-                showDetail(id: id, location: location)
+                select(anchor.id, hide: hide)
             }
         }
     }
 
     @discardableResult
     func render(area: CGRect, isMiniMap: Bool, app: NSRunningApplication, windowID: CGWindowID, windowBounds: CGRect,
-                stableFrame: Bool = false, isCurrent: @escaping @MainActor () -> Bool,
+                stableFrame: Bool = false, compass: Bool = false, guideOffset: CGPoint? = nil,
+                isCurrent: @escaping @MainActor () -> Bool,
                 project: (Double, Double) -> CGPoint?) -> Int {
-        guard model.enabled, PlayCoverGame.isForeground(app),
+        guard allowsDisplay, model.enabled, PlayCoverGame.isForeground(app),
               let screenTop = NSScreen.screens.first?.frame.maxY else { hide(); return 0 }
         let windowFrame = CGRect(x: windowBounds.minX, y: screenTop - windowBounds.maxY,
                                  width: windowBounds.width, height: windowBounds.height)
@@ -46,22 +53,27 @@ final class MapMaskOverlay {
         var cells = Set<Int>()
         var markers: [MapMaskCanvas.Marker] = []
         let columns = Int(windowFrame.width / waypointSize) + 2
-        for point in model.points where !model.hidden.contains(point.id) {
+        // 小地图的资源点、方位和主播位置互相独立，大地图只显示资源点。
+        let points = isMiniMap && !model.miniMapEnabled ? [] : model.points
+        for point in points where !model.hidden.contains(point.id) {
             let correction = model.waypointCorrections[point.id]
-            guard let location = MapMaskProjection.location(project(correction?.x ?? point.x, correction?.y ?? point.y), in: drawingArea,
-                                                             circle: isMiniMap) else { continue }
             let waypoint = point.labelId == MapMaskAPI.Point.waypointLabelID
-            if waypoint {
+            // 采集物可能密集分布，保留每个中心，小地图用更小的圆点露出相邻位置。
+            let size: CGFloat = waypoint ? waypointSize : (isMiniMap ? 5 : 12)
+            guard let location = MapMaskProjection.location(project(correction?.x ?? point.x, correction?.y ?? point.y), in: drawingArea,
+                                                             circle: isMiniMap, size: size) else { continue }
+            // 小地图仍按格去重，大地图保留被遮挡的锚点供点选。
+            if waypoint && isMiniMap {
                 let cell = Int(location.y / waypointSize) * columns + Int(location.x / waypointSize)
                 guard cells.insert(cell).inserted else { continue }
             }
-            // 采集物可能密集分布，保留每个中心，小地图用更小的圆点露出相邻位置。
-            let size: CGFloat = waypoint ? waypointSize : (isMiniMap ? 5 : 12)
             let icon = waypoint || !isMiniMap ? model.icons[point.labelId] : nil
             let color = palette[abs(point.labelId % palette.count)]
             markers.append(.init(id: point.id, location: location, size: size, icon: icon, tint: color))
         }
-        guard !markers.isEmpty else { hide(); return 0 }
+        let showCompass = isMiniMap && compass
+        let guide = isMiniMap ? guideOffset : nil
+        guard !markers.isEmpty || showCompass || guide != nil else { hide(); return 0 }
 
         if let detailPointID {
             let next = markers.first { $0.id == detailPointID }?.location
@@ -77,7 +89,14 @@ final class MapMaskOverlay {
         targetBounds = windowBounds
         isCurrentCapture = isCurrent
         canvas.isMiniMap = isMiniMap
-        canvas.miniMapArea = isMiniMap ? drawingArea : nil
+        canvas.mapArea = drawingArea
+        if showCompass {
+            canvas.compassArea = compassAnchor.update(drawingArea, in: windowFrame.size)
+        } else {
+            resetCompass()
+        }
+        canvas.guideOffset = guide
+        guideRevision = guide == nil ? nil : model.guideSource.revision
         canvas.markers = markers
         let lifetime: Duration = switch (isMiniMap, stableFrame) {
         case (true, true): .milliseconds(400)
@@ -99,6 +118,9 @@ final class MapMaskOverlay {
         panel?.orderOut(nil)
         panel?.ignoresMouseEvents = true
         canvas.markers = []
+        resetCompass()
+        canvas.guideOffset = nil
+        guideRevision = nil
         targetBounds = nil
         visibleUntil = nil
         isCurrentCapture = nil
@@ -110,9 +132,11 @@ final class MapMaskOverlay {
         self.visibleUntil = min(visibleUntil, .now + Self.movingMiniMapLifetime)
     }
 
-    /// 小地图短暂失去匹配时沿用上一帧，超过有效期由监视器收起。
+    /// 小地图短暂失去匹配时沿用上一帧的资源点和方位，主播位置必须由新帧确认。
     func missedRecognition() {
-        if !canvas.isMiniMap { hide() }
+        guard canvas.isMiniMap, compassAnchor.isTracking || !canvas.markers.isEmpty else { hide(); return }
+        canvas.guideOffset = nil
+        guideRevision = nil
     }
 
     private func makeOverlay() -> NSPanel {
@@ -138,15 +162,34 @@ final class MapMaskOverlay {
         return window
     }
 
+    /// 切换场景、隐藏浮窗或关闭方位时丢弃旧的圆框和待确认样本。
+    private func resetCompass() {
+        guard compassAnchor.isTracking else { return }
+        compassAnchor = .init()
+        canvas.compassArea = nil
+    }
+
+    /// 识别间隔内也响应各项开关，只清掉失效的内容，保留其余图层。
+    private func refreshMiniMapVisibility() -> Bool {
+        guard canvas.isMiniMap else { return true }
+        if !canvas.markers.isEmpty, !model.miniMapEnabled { canvas.markers = [] }
+        if !model.compassEnabled { resetCompass() }
+        if let guideRevision, !model.guideEnabled || model.guideSource.revision != guideRevision {
+            canvas.guideOffset = nil
+            self.guideRevision = nil
+        }
+        return !canvas.markers.isEmpty || compassAnchor.isTracking || canvas.guideOffset != nil
+    }
+
     private func startMonitor(app: NSRunningApplication, windowID: CGWindowID) {
         guard monitor == nil else { return }
         monitor = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, model.enabled, !canvas.isMiniMap || model.miniMapEnabled,
+                guard let self, model.enabled, refreshMiniMapVisibility(),
                       let visibleUntil, ContinuousClock.now < visibleUntil,
                       isCurrentCapture?() == true,
                       PlayCoverGame.isForeground(app),
-                      PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier) == targetBounds else {
+                      PlayCoverGame.windowBounds(windowID, processID: app.processIdentifier, requireOnscreen: true) == targetBounds else {
                     self?.hide()
                     return
                 }
@@ -167,24 +210,54 @@ final class MapMaskOverlay {
         panel.ignoresMouseEvents = canvas.marker(at: canvas.convert(cursor, from: nil)) == nil
     }
 
-    private func showDetail(id: Int, location: CGPoint) {
+    /// 展开与游戏同一空间的非激活浮窗，选择时无需继续按住 Option。
+    private func showSelection(_ hits: [MapMaskCanvas.Marker], anchor: MapMaskCanvas.Marker, hide: Bool) {
+        let choices = hits.map { marker in
+            let point = model.points.first { $0.id == marker.id }
+            let name = point.flatMap { model.labels[$0.labelId]?.name } ?? "地图点位"
+            return MapMaskPointPicker.Choice(id: marker.id, name: name)
+        }
+        let picker = MapMaskPointPicker(choices: choices, hide: hide, choose: { [weak self] id in
+            self?.closeDetail()
+            self?.select(id, hide: hide)
+        }, close: { [weak self] in self?.closeDetail() })
+        showPanel(at: anchor, content: NSHostingView(rootView: picker), height: min(320, 64 + 36 * CGFloat(hits.count)))
+    }
+
+    /// 菜单打开后点位可能已被刷新，操作前重新取当前画面中的图标。
+    private func select(_ id: Int, hide: Bool) {
+        guard let marker = canvas.markers.first(where: { $0.id == id }) else { return }
+        if hide {
+            model.hide(id)
+            canvas.markers.removeAll { $0.id == id }
+            if detailPointID == id { closeDetail() }
+            return
+        }
         if detailPointID == id { closeDetail(); return }
-        guard let panel, let point = model.points.first(where: { $0.id == id }) else { return }
+        guard let point = model.points.first(where: { $0.id == id }) else { return }
+        let detail = MapMaskPointDetailView(
+            model: model, id: id, name: model.labels[point.labelId]?.name ?? "地图点位",
+            close: { [weak self] in self?.closeDetail() }
+        )
+        showPanel(at: marker, content: NSHostingView(rootView: detail), height: 280)
+    }
+
+    /// 菜单和详情共用位置跟踪，地图移动、关闭或切到小地图时一起失效。
+    private func showPanel(at marker: MapMaskCanvas.Marker, content: NSView, height: CGFloat) {
+        guard allowsDisplay, let panel, panel.isVisible else { return }
         closeDetail()
         let window = makePanel()
         window.level = .popUpMenu
         window.hasShadow = true
-        let size = CGSize(width: min(320, panel.frame.width), height: min(280, panel.frame.height))
+        let location = marker.location
+        let size = CGSize(width: min(320, panel.frame.width), height: min(height, panel.frame.height))
         let base = panel.frame
         let frame = CGRect(x: min(max(base.minX + location.x + 16, base.minX), base.maxX - size.width),
                            y: min(max(base.maxY - location.y - size.height / 2, base.minY), base.maxY - size.height),
                            width: size.width, height: size.height)
-        window.contentView = NSHostingView(rootView: MapMaskPointDetailView(
-            model: model, id: id, name: model.labels[point.labelId]?.name ?? "地图点位",
-            close: { [weak self] in self?.closeDetail() }
-        ))
+        window.contentView = content
         window.setFrame(frame, display: false)
-        detailPointID = id
+        detailPointID = marker.id
         lastDetailAnchor = location
         detailPanel = window
         window.orderFrontRegardless()

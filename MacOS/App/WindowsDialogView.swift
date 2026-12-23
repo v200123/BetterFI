@@ -8,6 +8,20 @@ struct WindowsDialogView: View {
 
     var body: some View {
         switch dialog {
+        case .keyMacros:
+            let model = session.model
+            chrome("按键宏（不识图）") {
+                KeyMacroEditor(store: model.keyMacros, shortcuts: model.storyShortcuts,
+                               layout: model.keyMacroLayout, inputAllowed: model.inputAccessGranted, theme: theme)
+                    .frame(width: 800, height: 514)
+            }
+            .onDisappear { model.storyShortcuts.endEditing() }
+        case .redeem:
+            chrome("自动使用兑换码") {
+                RedeemCodeDialog(model: session.model)
+                    .frame(width: 560, height: 500)
+            }
+            .onDisappear { session.model.stopRedemption() }
         case .routes:
             chrome("开发者工具") {
                 MapTrackingView(model: session.model)

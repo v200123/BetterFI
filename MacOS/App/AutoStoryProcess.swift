@@ -8,13 +8,16 @@ actor AutoStoryProcess {
 
     private let arguments: [String]
     private let feature: String
+    /// 由独立任务进程传入应用资源目录。主应用默认使用自身资源。
+    private let resourceRoot: URL?
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
 
-    init(arguments: [String], feature: String = "自动剧情") {
+    init(arguments: [String], feature: String = "自动剧情", resourceRoot: URL? = nil) {
         self.arguments = arguments
         self.feature = feature
+        self.resourceRoot = resourceRoot
     }
 
     /// 大帧通过非阻塞管道传递，使用专用队列等待可写或可读。
@@ -60,8 +63,10 @@ actor AutoStoryProcess {
 
     private func start() throws {
         if let process, process.isRunning { return }
+        // 单局策略和支付状态不能在进程意外退出后从头重放。
+        if resourceRoot != nil, process != nil { throw failure("本局识别进程已退出") }
         close()
-        guard let resources = Bundle.main.resourceURL else { throw failure("找不到应用资源") }
+        guard let resources = resourceRoot ?? Bundle.main.resourceURL else { throw failure("找不到应用资源") }
         let worker = Process()
         worker.executableURL = resources.appending(path: "Recognition/BetterFI.Mac.Recognition")
         worker.arguments = arguments

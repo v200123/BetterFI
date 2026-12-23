@@ -48,6 +48,30 @@ struct PickNameFilter: Sendable {
         return nil
     }
 
+    /// 极小的画面里，图标右下角的数量可能与名称粘在一起。只剥离开头的正整数角标，
+    /// 后续仍按完整名称核对名单。保留名称内部的数字和所有其他交互文字。
+    static func controllerName(_ rawText: String) -> String {
+        let text = normalize(rawText)
+        let prefix = text.prefix { ("0"..."9").contains($0) || ("０"..."９").contains($0) }
+        guard (1...3).contains(prefix.count), prefix.first?.wholeNumberValue != 0 else { return text }
+        let rest = text.dropFirst(prefix.count)
+        guard let first = rest.first, first == "「" || isChinese(first) else { return text }
+        return String(rest)
+    }
+
+    /// 手柄 X 兼作交互键，必须有完整的物品名。即使关闭一般过滤也不按未知提示。
+    func controllerDecision(_ rawText: String) -> PickDecision {
+        let name = Self.controllerName(rawText)
+        guard !name.isEmpty, !Self.denied(name) else { return .skip("手柄拾取未确认物品名称") }
+        let explicitlyAllowed = enabled && allowedNames.contains(name)
+        // 「调查」和「观景点」也在上游拾取白名单中，默认不替玩家触发这些场景交互。
+        guard explicitlyAllowed || (rules?.whitelist.contains(name) == true && name != "调查" && name != "观景点") else {
+            return .skip("手柄拾取跳过未确认的交互：\(name)")
+        }
+        guard enabled else { return .pick("拾取：\(name)") }
+        return decide(name)
+    }
+
     func decide(_ rawText: String?, isExcludedIcon: Bool = false) -> PickDecision {
         if let decision = decisionWithoutName(isExcludedIcon: isExcludedIcon) { return decision }
         guard let rules else { return .skip("无法加载内置拾取名单，已跳过") }

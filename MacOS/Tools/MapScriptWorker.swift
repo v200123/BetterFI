@@ -92,6 +92,11 @@ struct MapScriptWorker {
             const log = (format, ...values) => invoke("log", [format, ...values].join(" "));
             globalThis.log = Object.freeze({ info: log, warn: log, error: log, debug: log });
             globalThis.console = Object.freeze({ log, warn: log, error: log });
+            // 仅传递文字，授权、频率、目标和截图均由主应用控制。
+            globalThis.notification = Object.freeze({
+                send: text => invoke("notify", String(text).slice(0, 1000)),
+                error: text => invoke("notifyError", String(text).slice(0, 1000))
+            });
             globalThis.sleep = async ms => { invoke("sleep", ms); };
             globalThis.settings = {};
             """)

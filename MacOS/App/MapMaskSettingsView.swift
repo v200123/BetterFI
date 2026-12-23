@@ -47,7 +47,7 @@ struct MapMaskSettingsView: View {
                     .background(theme.cautionBackground, in: .rect(cornerRadius: 6))
                 }
                 catalog
-                Text("大地图上按住 Option 左键查看点位，右键隐藏。")
+                Text("大地图上按住 Option 左键查看点位，右键隐藏。点位重叠时可从列表中选择。")
                     .font(fluentFont(12))
                     .foregroundStyle(theme.secondary)
             }

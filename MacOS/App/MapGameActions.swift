@@ -1,5 +1,6 @@
 import Carbon.HIToolbox
 import CoreGraphics
+import Vision
 
 /// 复用原版界面模板和操作顺序完成时间设置、重登和千星奇域往返。
 @MainActor
@@ -105,14 +106,20 @@ final class MapGameActions {
     /// 用原版低血量像素位置或复苏按钮确认需要恢复。
     func needsHealing() async throws -> Bool {
         let frame = try await game.capture()
-        let state = try await worker.recognize(MapActionInterface.self, command: .actionInterface, image: frame)
-        if state.main != nil { return state.lowHealth }
-        if let revive = try await text.find(["复苏", "Revive"], in: frame, region: CGRect(x: 0.20, y: 0, width: 0.60, height: 0.25)) {
-            try await game.click(revive.location)
+        // 联机全队倒下后派蒙图标仍在，先检查复苏按钮，再看主界面血条。
+        if let revive = try await text.reviveButton(in: frame) {
+            // 首次 OCR 可能较慢，点击前从同一窗口复核按钮位置。
+            let current = try await game.capture()
+            guard let confirmed = try await text.reviveButton(in: current),
+                  hypot(confirmed.x - revive.x, confirmed.y - revive.y) <= 0.025 else {
+                throw MapRouteError("复苏按钮已消失或移动，已停止路线。")
+            }
+            try await game.click(confirmed.location)
             _ = try await wait(for: \.main, named: "复苏后主界面", attempts: 60)
             return true
         }
-        return false
+        let state = try await worker.recognize(MapActionInterface.self, command: .actionInterface, image: frame)
+        return state.main != nil && state.lowHealth
     }
 
     /// 解析原版的 小时:分钟[:跳过动画]，并将超出 24 小时的值折回一天。
@@ -133,7 +140,10 @@ final class MapGameActions {
             try await Task.sleep(for: .milliseconds(420))
             let frame = try await game.capture()
             let ui = try await worker.recognize(MapActionInterface.self, command: .actionInterface, image: frame)
-            if let match = ui[keyPath: needle] { return (frame, match) }
+            guard let match = ui[keyPath: needle] else { continue }
+            // 仍在死亡界面时不能凭派蒙图标宣布复苏完成。
+            if needle == \MapActionInterface.main, try await text.reviveButton(in: frame) != nil { continue }
+            return (frame, match)
         }
         throw MapRouteError("操作后没有出现「\(name)」。")
     }
@@ -148,5 +158,38 @@ final class MapGameActions {
 
     private func reference(x: Double, y: Double) -> CGPoint {
         CGPoint(x: x / 1920, y: y / 1080)
+    }
+}
+
+/// 复苏界面和按钮都含有「复苏」，仅允许点击底部的短按钮文案。
+extension MapTextReader {
+    /// 去掉 OCR 插入的空白，允许识别出一个额外的手柄图标。
+    nonisolated static func isReviveButtonText(_ text: String, confidence: Float) -> Bool {
+        let value = text.filter { !$0.isWhitespace }.lowercased()
+        return ["复苏", "復甦", "復蘇", "revive", "revival"].contains { label in
+            guard value.count <= label.count + 1, value.contains(label) else { return false }
+            // Vision 会降低中英混排的置信度，只放宽带单个 A/B 手柄提示的按钮。
+            let gamepad = ["a", "b"].contains { value == $0 + label || value == label + $0 }
+            return confidence >= (gamepad ? 0.30 : 0.45)
+        }
+    }
+
+    /// 采用原版从顶边 88% 到 98% 的区域，转换为 Vision 的左下角坐标。
+    func reviveButton(in image: CGImage) throws -> MapScreenPoint? {
+        try Task.checkCancellation()
+        let region = CGRect(x: 0.25, y: 0.02, width: 0.5, height: 0.1)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.regionOfInterest = region
+        try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+        for result in request.results ?? [] {
+            guard let line = result.topCandidates(1).first,
+                  Self.isReviveButtonText(line.string, confidence: line.confidence) else { continue }
+            let box = result.boundingBox
+            return MapScreenPoint(x: region.minX + box.midX * region.width,
+                                  y: 1 - region.minY - box.midY * region.height)
+        }
+        return nil
     }
 }
