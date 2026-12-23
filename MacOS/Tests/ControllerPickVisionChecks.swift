@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import CoreText
 import Foundation
+import Vision
+import os
 
 /// 独立合成手柄交互行，不读取真实画面，不申请权限，也不向游戏发键。
 @main
@@ -95,6 +97,35 @@ struct ControllerPickVisionChecks {
         else { draw(x: center + 160, y: 481) }
         if scene == .duplicate { draw(x: center + 160, y: 552) }
         return context.makeImage()!
+    }
+
+    /// 模拟游戏内的系统 OCR 故障，确认失败帧不触发拾取，也不会中断下一帧。
+    private static func checkVisionRecovery(image: CGImage, prompt: PickPrompt, filter: PickNameFilter) async throws {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let reader = ItemNameRecognizer(vision: StoryTextRecognition { _, _ in
+            let index = attempts.withLock { $0 += 1; return $0 }
+            if index <= 2 { throw NSError(domain: "TextRecognition.CRImageReaderError", code: 1) }
+            // 恢复后模拟成功识别空白帧，避免让故障注入依赖本机 Vision 的可用性。
+        })
+        // 默认设备和 CPU 都报错后，下一帧应跳过 Vision，不缓存错误或沿用旧名称。
+        for _ in 0..<2 {
+            let result = try await reader.recognize(in: image, prompt: prompt)
+            precondition(result.text.isEmpty && !filter.controllerDecision(result.text).shouldPick)
+        }
+        precondition(attempts.withLock { $0 } == 2)
+        try await Task.sleep(for: .milliseconds(1050))
+        for _ in 0..<2 {
+            _ = try await reader.recognize(in: image, prompt: prompt)
+        }
+        precondition(attempts.withLock { $0 } == 4, "故障恢复后应解除限频，重新读取名称")
+
+        // 主动停止必须正常传播，不可当成可重试的识别故障。
+        let cancelled = ItemNameRecognizer(vision: StoryTextRecognition { _, _ in throw CancellationError() })
+        do {
+            _ = try await cancelled.recognize(in: image, prompt: prompt)
+            preconditionFailure("取消信号被吞掉")
+        } catch is CancellationError {}
+        print("手柄拾取 OCR 设备回退、失败跳过、限频恢复和取消检查通过。")
     }
 
     /// 核对原图坐标、名称首字和负例拒绝结果。
@@ -195,6 +226,7 @@ struct ControllerPickVisionChecks {
         await ocr.warmUp()
         let image = frame(width: 1858, height: 1080, scene: .normal)
         let prompt = try await worker.detectController(in: image)!
+        try await checkVisionRecovery(image: image, prompt: prompt, filter: filter)
         let result = try await ocr.recognize(in: image, prompt: prompt, paddle: worker)
         let list = frame(width: 1863, height: 1080, scene: .normal, name: "霜仙花", list: true, fontSize: 34)
         let selected = try await worker.detectController(in: list)!

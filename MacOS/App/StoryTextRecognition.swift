@@ -3,7 +3,7 @@ import Foundation
 import Vision
 import os
 
-/// 剧情选项和简介使用同一套故障恢复逻辑。默认计算设备出错后，用全新请求在 CPU 上重读当前图像。
+/// 剧情、拾取等文字识别共用故障恢复逻辑。默认计算设备出错后，用全新请求在 CPU 上重读当前图像。
 struct StoryTextRecognition: Sendable {
     /// 只替换请求执行入口，离线检查可以模拟系统识别器报错。
     typealias Perform = @Sendable (CGImage, VNRecognizeTextRequest) throws -> Void
@@ -32,7 +32,7 @@ struct StoryTextRecognition: Sendable {
             } catch {
                 try Task.checkCancellation()
                 retryAfter.withLock { $0 = .now + .seconds(30) }
-                Self.logger.notice("剧情文字识别异常，暂时改用 CPU 复核。")
+                Self.logger.notice("系统文字识别异常，暂时改用 CPU 复核。")
             }
         }
         return try recognize(image, footer: footer, background: background, cpu: true)

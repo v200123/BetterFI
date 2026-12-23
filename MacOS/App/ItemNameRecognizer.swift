@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Vision
+import os
 
 /// 识别结果同时保留文本和置信度，便于界面判断识别质量。
 struct ItemNameResult: Decodable, Sendable {
@@ -35,6 +36,17 @@ actor ItemNameRecognizer {
 
     private var cache: CacheEntry?
     private var isWarmedUp = false
+    /// 拾取独立维护 Vision 设备的重试状态，与剧情识别互不影响。
+    private let vision: StoryTextRecognition
+    /// 两种设备都失败时只暂停 Vision，仍允许 Paddle 识别新画面。
+    private var retryVisionAt: ContinuousClock.Instant?
+    /// 仅记录故障，不记录物品名或画面。
+    private static let logger = Logger(subsystem: "io.bettergi.mac.prototype", category: "AutoPick")
+
+    /// 离线测试可以替换系统请求，模拟连续识别失败。
+    init(vision: StoryTextRecognition = StoryTextRecognition()) {
+        self.vision = vision
+    }
 
     /// 提前加载 Vision 中文模型，避免第一次识别等待模型初始化。
     func warmUp() async {
@@ -84,7 +96,23 @@ actor ItemNameRecognizer {
         if let paddleResult, !paddleResult.text.isEmpty {
             result = paddleResult
         } else {
-            result = try performRecognition(on: sample.image)
+            // 单帧识别失败不能终止共享取帧任务，否则正在显示的导航也会被清除。
+            if let retryVisionAt, ContinuousClock.now < retryVisionAt {
+                return ItemNameResult(text: "", confidence: 0)
+            }
+            do {
+                result = try performRecognition(on: sample.image)
+                retryVisionAt = nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                if retryVisionAt == nil {
+                    Self.logger.notice("拾取名称识别暂时不可用，已跳过未确认的物品，稍后重试。")
+                }
+                retryVisionAt = .now + .seconds(1)
+                return ItemNameResult(text: "", confidence: 0)
+            }
         }
         try Task.checkCancellation()
         if !result.text.isEmpty {
@@ -95,14 +123,8 @@ actor ItemNameRecognizer {
 
     /// 对已经裁剪的名称区域执行 Vision 文字识别。
     private func performRecognition(on image: CGImage) throws -> ItemNameResult {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
-        request.usesLanguageCorrection = true
-        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-        try handler.perform([request])
-
-        let candidates = (request.results ?? [])
+        // 默认设备异常时，用全新的 CPU 请求重读同一张名称图。
+        let candidates = try vision.read(image)
             .compactMap { observation -> (text: String, confidence: Float, box: CGRect)? in
                 guard let candidate = observation.topCandidates(1).first else { return nil }
                 return (candidate.string, candidate.confidence, observation.boundingBox)

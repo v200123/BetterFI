@@ -33,7 +33,7 @@ fi
 
 # 复用应用内的名称识别模型和名单，独立检查手柄提示，不向游戏发送输入。
 xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.0 \
-    "$project_dir"/App/{PickPrompt,ControllerPickVision,ControllerPickTracker,PickNameFilter,PickNameRules,PickPromptRecognizer,ItemNameRecognizer,PickFramePixels,PickOCREngine}.swift \
+    "$project_dir"/App/{PickPrompt,ControllerPickVision,ControllerPickTracker,PickNameFilter,PickNameRules,PickPromptRecognizer,ItemNameRecognizer,StoryTextRecognition,PickFramePixels,PickOCREngine}.swift \
     "$project_dir/Tests/ControllerPickVisionChecks.swift" -o "$project_dir/bin/ControllerPickVisionChecks"
 "$project_dir/bin/ControllerPickVisionChecks" "$resources"
 if [[ "${1:-}" == "--controller-pick" ]]; then exit 0; fi
@@ -42,7 +42,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx14.
     "$project_dir/App/PickOCREngine.swift" "$project_dir/App/PickPrompt.swift" "$project_dir/App/PickPromptRecognizer.swift" "$project_dir/App/PickFrameRunner.swift" \
     "$project_dir/App/ControllerPickVision.swift" \
     "$project_dir/App/PickFrameStream.swift" "$project_dir/App/PickFramePixels.swift" "$project_dir/App/PlayCoverGame.swift" \
-    "$project_dir/App/PickNameFilter.swift" "$project_dir/App/PickNameRules.swift" "$project_dir/App/ItemNameRecognizer.swift" \
+    "$project_dir/App/PickNameFilter.swift" "$project_dir/App/PickNameRules.swift" "$project_dir/App/ItemNameRecognizer.swift" "$project_dir/App/StoryTextRecognition.swift" \
     "$project_dir/App/MusicNoteDetector.swift" "$project_dir/App/MusicPlayMarker.swift" \
     "$project_dir/App/MusicAlbumEntry.swift" "$project_dir/App/MusicAlbumSettings.swift" \
     "$project_dir/App/MapTextReader.swift" "$project_dir/App/MapTeleportInterface.swift" \
