@@ -50,7 +50,7 @@ struct MapDispatcherGroupEditor: View {
                 }
             }
             .padding(8)
-            .disabled(model.isBusy || model.maps.isRecording)
+            .disabled(!model.canStartMapTask)
         } label: {
             Text("组内任务")
         }

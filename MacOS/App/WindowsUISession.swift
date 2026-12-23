@@ -339,9 +339,9 @@ final class WindowsUISession {
             return openRoutesFolder
         case "OpenScriptsFolderCommand" where page == "JsListPage":
             return { self.dialog = .scripts }
-        case "AddScriptGroupCommand" where !model.isBusy:
+        case "AddScriptGroupCommand" where model.canStartMapTask:
             return presentCreateScriptGroupPrompt
-        case "StartScriptGroupCommand" where !model.isBusy && !model.maps.isRecording:
+        case "StartScriptGroupCommand" where model.canStartMapTask:
             guard let group = selectedGroup, group.entries.contains(where: \.enabled) else { return nil }
             return { self.model.startMapGroup(group) }
         case "OpenScriptGroupSettingsCommand", "AddJsScriptCommand", "AddPathingCommand",

@@ -21,7 +21,7 @@ struct MapDispatcherView: View {
                     Button("移除组", systemImage: "minus.circle") { remove(index) }
                 }
             }
-            .disabled(model.isBusy)
+            .disabled(!model.canStartMapTask)
             if let groupID, let index = maps.groups.firstIndex(where: { $0.id == groupID }) {
                 MapDispatcherGroupEditor(group: $maps.groups[index], model: model)
                     .id(groupID)

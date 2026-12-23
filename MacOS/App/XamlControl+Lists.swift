@@ -45,7 +45,7 @@ extension XamlControl {
                             Text(entry.kind == .route ? "地图追踪" : "JS脚本").frame(width: 80, alignment: .leading)
                             Toggle("启用", isOn: session.entryEnabled(entry.id))
                                 .labelsHidden().toggleStyle(FluentToggleStyle())
-                                .disabled(session.model.isBusy)
+                                .disabled(!session.model.canStartMapTask)
                                 .frame(width: 80, alignment: .leading)
                         }
                     }
@@ -65,7 +65,7 @@ extension XamlControl {
                 }
                 .contextMenu {
                     Button("执行任务") { session.runRoute(file) }
-                        .disabled(session.model.isBusy)
+                        .disabled(!session.model.canStartMapTask)
                     Button("刷新", action: session.refreshRoutes)
                 }
             }

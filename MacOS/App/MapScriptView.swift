@@ -26,7 +26,7 @@ struct MapScriptView: View {
                     Button("打开用户路线目录", systemImage: "folder", action: openRoutes)
                 }
                 .padding(8)
-                .disabled(model.isBusy || model.maps.isRecording)
+                .disabled(!model.canStartMapTask)
             } label: {
                 Text("地图追踪脚本")
             }

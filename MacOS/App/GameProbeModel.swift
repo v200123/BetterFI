@@ -257,7 +257,11 @@ final class GameProbeModel {
     private let recognizer = PickPromptRecognizer()
     private let itemNameRecognizer = ItemNameRecognizer()
     private let pickNameRules = Bundle.main.resourceURL.flatMap { try? PickNameRules(resources: $0) }
-    var isBusy: Bool { operation != nil || isAutoPicking }
+    /// 独占任务不可并发。实时拾取在启动路线时由 runExclusive 暂停并等待退出。
+    var hasExclusiveTask: Bool { operation != nil }
+    /// 录制期间只允许定位和追加点位。路线、配置组和脚本共用这个入口条件。
+    var canStartMapTask: Bool { !hasExclusiveTask && !maps.isRecording }
+    var isBusy: Bool { hasExclusiveTask || isAutoPicking }
     var canStartCapture: Bool { !captureStarted && operation == nil }
     var canStopTask: Bool { isBusy || maps.isRecording || hasRealtimeTriggers }
     /// 实时触发可以暂停，其他独立任务或路线录制会阻止演奏、七圣或自动进门。
@@ -1983,6 +1987,7 @@ final class GameProbeModel {
 
     /// 地图页、调度器和脚本共用原有的单任务槽和取消入口。
     func startRoute(_ route: MapRoute) {
+        guard canStartMapTask else { return }
         let options = maps.options
         do {
             let controller = try routeController(for: route, options: options)
@@ -1991,7 +1996,7 @@ final class GameProbeModel {
             status = error.localizedDescription
             return
         }
-        run { app in
+        run(allowWhilePicking: true) { app in
             let game = try await self.prepareMapGame(app)
             try await self.executeRoute(route, options: options, game: game)
         }
@@ -1999,6 +2004,7 @@ final class GameProbeModel {
 
     /// 在一次任务内按调度器顺序执行路线和调用路线的 JavaScript。
     func startMapGroup(_ group: MapDispatchGroup, from entryID: UUID? = nil) {
+        guard canStartMapTask else { return }
         let offset = entryID.flatMap { id in group.entries.firstIndex { $0.id == id } } ?? 0
         let entries = group.entries.dropFirst(offset).filter(\.enabled)
         guard !entries.isEmpty else {
@@ -2006,7 +2012,7 @@ final class GameProbeModel {
             return
         }
         let options = maps.options
-        run { app in
+        run(allowWhilePicking: true) { app in
             // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
             let started = ContinuousClock.now
             var completed = 0
@@ -2042,8 +2048,9 @@ final class GameProbeModel {
     }
 
     func startMapScript(_ url: URL) {
+        guard canStartMapTask else { return }
         let options = maps.options
-        run { app in
+        run(allowWhilePicking: true) { app in
             let game = try await self.prepareMapGame(app)
             try await self.executeMapScript(url, options: options, game: game)
             self.status = "地图脚本「\(url.lastPathComponent)」已完成。"
@@ -2075,7 +2082,7 @@ final class GameProbeModel {
             return
         }
         let method = maps.route.matchingMethod
-        run { app in
+        run(allowWhilePicking: true) { app in
             let windowID = self.captureConnection?.window.id
             try self.requireScreenAccess()
             try await self.prepareInput(in: app)
@@ -2098,7 +2105,7 @@ final class GameProbeModel {
     }
 
     func beginRouteRecording() {
-        guard !maps.isRecording else { return }
+        guard canStartMapTask else { return }
         maps.beginRecording { [weak self] in
             guard let self, self.maps.isRecording,
                   let app = self.gameApplication, PlayCoverGame.isForeground(app) else { return }
@@ -2423,15 +2430,17 @@ final class GameProbeModel {
         return PlayCoverGame.running
     }
 
-    private func run(_ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
-        guard !isBusy else { return }
+    /// 路线任务可以暂停实时拾取，单次识别和测试操作保留原有互斥限制。
+    private func run(allowWhilePicking: Bool = false,
+                     _ action: @escaping @MainActor (NSRunningApplication) async throws -> Void) {
+        guard !hasExclusiveTask, allowWhilePicking || !isAutoPicking else { return }
         guard let app = gameApplication else {
             hasGame = false
             status = captureStarted ? "所选应用已退出，请停止截图器并重新连接。"
                 : "请先用 PlayCover 启动原神，再试一次。"
             return
         }
-        run(in: app, action)
+        run(in: app, allowWhilePicking: allowWhilePicking, action)
     }
 
     /// 共享已经定位到目标应用的任务生命周期与取消入口。

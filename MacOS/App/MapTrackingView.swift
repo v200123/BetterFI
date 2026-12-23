@@ -19,7 +19,7 @@ struct MapTrackingView: View {
                 Spacer()
                 Button("运行设置", systemImage: "gearshape") { showsSettings = true }
             }
-            .disabled(model.isBusy || maps.isRecording)
+            .disabled(!model.canStartMapTask)
             HStack(spacing: 12) {
                 TextField("路线名称", text: $maps.route.name)
                     .modifier(FluentFieldStyle())
@@ -35,33 +35,42 @@ struct MapTrackingView: View {
                     Text("SIFT").tag("SIFT")
                 }
             }
-            .disabled(model.isBusy || maps.isRecording)
+            .disabled(!model.canStartMapTask)
 
             MapRoutePlot(workspace: maps)
-                .disabled(model.isBusy)
+                .disabled(model.hasExclusiveTask)
 
             HStack {
                 Button("读取当前位置", systemImage: "location.viewfinder") { model.locateRoutePoint(append: false) }
-                    .disabled(model.isBusy)
+                    .disabled(model.hasExclusiveTask)
                 if maps.isRecording {
                     Button("再录一点", systemImage: "plus.circle") { model.locateRoutePoint(append: true) }
-                        .disabled(model.isBusy)
+                        .disabled(model.hasExclusiveTask)
                     Button("结束录制", systemImage: "stop.circle", action: model.stopRouteRecording)
                 } else {
                     Button("开始录制", systemImage: "record.circle", action: model.beginRouteRecording)
-                        .disabled(model.isBusy)
+                        .disabled(model.hasExclusiveTask)
                 }
                 Spacer()
+                if maps.route.points.isEmpty {
+                    Text("请先导入路线或添加路径点。").foregroundStyle(.secondary)
+                } else if maps.isRecording {
+                    Text("结束录制后可运行。").foregroundStyle(.secondary)
+                } else if model.hasExclusiveTask {
+                    Text("请等待当前任务结束。").foregroundStyle(.secondary)
+                } else if model.isAutoPicking {
+                    Text("运行期间会暂停实时拾取。").foregroundStyle(.secondary)
+                }
                 Button("运行路线", systemImage: "play.fill") { model.startRoute(maps.route) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy || maps.isRecording || maps.route.points.isEmpty)
+                    .disabled(!model.canStartMapTask || maps.route.points.isEmpty)
             }
             if maps.isRecording {
                 Text("在原神内按 Control–Option–R 添加路径点。").foregroundStyle(.secondary)
             }
 
             MapRoutePointList(workspace: maps)
-                .disabled(model.isBusy)
+                .disabled(model.hasExclusiveTask)
         }
         .sheet(isPresented: $showsSettings) {
             MapRouteSettingsView(options: $maps.options) {
