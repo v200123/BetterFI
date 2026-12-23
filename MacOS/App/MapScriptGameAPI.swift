@@ -17,6 +17,8 @@ final class MapScriptGameAPI {
     private let game: MapGameSession
     private var worker: MapRecognitionWorker?
     private var settings: (MapRouteScene, String)?
+    /// 仅作局部匹配的搜索提示，路线仍须对新截图定位后才能移动。
+    private var recentPosition: MapPlayerPosition?
 
     init(game: MapGameSession) { self.game = game }
 
@@ -24,6 +26,16 @@ final class MapScriptGameAPI {
         await worker?.close()
         worker = nil
         settings = nil
+        recentPosition = nil
+    }
+
+    /// 只借出本次脚本已定位的同一地图、同一匹配方式的识别器。交接后必须重新取帧。
+    func routeWorker(for route: MapRoute) -> MapRecognitionWorker? {
+        defer { recentPosition = nil }
+        guard settings?.0.rawValue == route.mapName, settings?.1 == route.matchingMethod,
+              let point = route.points.first, point.type == "target",
+              let recentPosition, recentPosition.distance(to: point) <= 1.5 else { return nil }
+        return worker
     }
 
     func execute(_ command: String, json: String) async throws -> String? {
@@ -34,6 +46,8 @@ final class MapScriptGameAPI {
         let method = arguments.method ?? "TemplateMatch"
         guard ["TemplateMatch", "SIFT"].contains(method) else { throw MapRouteError("无效的脚本地图匹配方法。") }
         let worker = await recognizer(scene, method: method)
+        // 传送、换队或其他游戏操作都使上一次的位置提示失效。
+        recentPosition = nil
         switch command {
         case "game.tp":
             guard let x = arguments.x, let y = arguments.y, x.isFinite, y.isFinite else {
@@ -46,6 +60,7 @@ final class MapScriptGameAPI {
         case "game.position":
             let image = try await game.capture()
             let position = try await worker.recognize(MapPlayerPosition?.self, command: .locate, image: image)
+            recentPosition = position
             return try coordinates(position.map { ($0.x, $0.y) })
         case "game.bigMap":
             let image = try await game.capture()

@@ -2070,16 +2070,23 @@ final class GameProbeModel {
 
     private func executeMapScript(_ url: URL, options: MapRouteOptions, game: MapGameSession) async throws {
         let gameAPI = MapScriptGameAPI(game: game)
+        maps.executionMessage = "正在运行「\(url.lastPathComponent)」，初次定位可能需要数秒，请保持原神在前台。"
+        status = maps.executionMessage ?? ""
+        var lastLog: String?
         do {
             try await MapScriptProcess.run(url, gameAPI: gameAPI, notify: { text, error in
                 self.notifications.script(text, error: error)
             }) { route in
-                try await self.executeRoute(route, options: options, game: game)
+                try await self.executeRoute(route, options: options, game: game, scriptWorker: gameAPI.routeWorker(for: route))
             } status: { message in
+                lastLog = message
+                self.maps.executionMessage = message
                 self.status = message
             }
+            maps.executionMessage = "脚本已完成。" + (lastLog ?? "")
             await gameAPI.close()
         } catch {
+            maps.executionMessage = error is CancellationError ? "脚本已取消。" : error.localizedDescription
             if !(error is CancellationError) { notifications.script("地图脚本执行失败，请查看 BetterFI。", error: true) }
             await gameAPI.close()
             throw error
@@ -2153,7 +2160,8 @@ final class GameProbeModel {
                                               needsPickup: needsPickup, pickEnabled: controllerPickEnabled)
     }
 
-    private func executeRoute(_ route: MapRoute, options: MapRouteOptions, game: MapGameSession) async throws {
+    private func executeRoute(_ route: MapRoute, options: MapRouteOptions, game: MapGameSession,
+                              scriptWorker: MapRecognitionWorker? = nil) async throws {
         guard let scene = MapRouteScene(rawValue: route.mapName) else {
             throw MapRouteError("未知地图：\(route.mapName)。")
         }
@@ -2170,7 +2178,9 @@ final class GameProbeModel {
         var attempt = 0
         var recovered = false
         while true {
-            let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options, controller: controller) {
+            // 只有第一次尝试沿用脚本的局部搜索提示，重试和回血后重新全图定位。
+            let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options,
+                                            controller: controller, scriptWorker: attempt == 0 && !recovered ? scriptWorker : nil) {
                 self.status = $0
                 self.maps.executionMessage = $0
             } pick: { image in

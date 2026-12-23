@@ -499,7 +499,7 @@ swift MacOS/Tools/MusicPointCalibrator.swift
 
 调度器可加入多条路线或调用路线的 JavaScript，设置启用状态、重复次数及顺序，支持从选中项开始。通过调度器导入的路线保存在应用数据目录中的 `AutoPathing`。路线冷却按正文和手动填写的账号标记计算。
 
-「全自动 → JS 脚本」可运行单个 `.js` 或包含 `manifest.json` 的目录。兼容 `pathingScript.run`、`runFile`、`runFileFromUser` 和路线目录读取接口，方法可使用首字母大写形式。脚本包中的相对路径从脚本包目录解析。`runFileFromUser` 从用户路线目录解析。路线运行失败时返回 `false`。常用的 `genshin.tp`、大小地图坐标读取、镜头朝向、切换队伍和设置时间也通过同一套地图实现。
+「全自动 → JS 脚本」可运行单个 `.js` 或包含 `manifest.json` 的目录。兼容 `pathingScript.run`、`runFile`、`runFileFromUser` 和路线目录读取接口，方法可使用首字母大写形式。脚本包中的相对路径从脚本包目录解析。脚本获取当前位置后，如果同一地图和匹配方式的路线从当前位置附近的目标点开始，会复用地图识别进程，使用新截图核对首点。首次定位时请保持原神在前台，切出游戏会中止操作。`runFileFromUser` 从用户路线目录解析。路线运行失败时返回 `false`。常用的 `genshin.tp`、大小地图坐标读取、镜头朝向、切换队伍和设置时间也通过同一套地图实现。
 
 ```javascript
 const completed = await pathingScript.runFileFromUser("我的路线.json");

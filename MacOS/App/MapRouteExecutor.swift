@@ -8,6 +8,10 @@ final class MapRouteExecutor {
     private let game: MapGameSession
     private let scene: MapRouteScene
     private let worker: MapRecognitionWorker
+    /// 借用的识别器由外层脚本负责释放，独立执行仍在每次结束时关闭。
+    private let ownsWorker: Bool
+    /// 从脚本刚刚取得的坐标附近查找首帧，失败时回退全图匹配。
+    private var useLocalSearch: Bool
     private let teleporter: MapRouteTeleporter
     private let gameActions: MapGameActions
     private let options: MapRouteOptions
@@ -24,6 +28,7 @@ final class MapRouteExecutor {
     private var collectionReady: [Int: ContinuousClock.Instant] = [:]
 
     init(game: MapGameSession, scene: MapRouteScene, method: String, options: MapRouteOptions, controller: MapRouteController?,
+         scriptWorker: MapRecognitionWorker? = nil,
          status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
         self.game = game
         self.scene = scene
@@ -31,12 +36,15 @@ final class MapRouteExecutor {
         self.controller = controller
         self.status = status
         self.pick = pick
-        worker = MapRecognitionWorker(scene: scene, method: method)
+        ownsWorker = scriptWorker == nil
+        useLocalSearch = scriptWorker != nil
+        worker = scriptWorker ?? MapRecognitionWorker(scene: scene, method: method)
         teleporter = MapRouteTeleporter(game: game, worker: worker, scene: scene)
         gameActions = MapGameActions(game: game, worker: worker)
     }
 
     func run(_ route: MapRoute) async throws {
+        guard ownsWorker else { return try await execute(route) }
         do {
             try await execute(route)
             await worker.close()
@@ -115,7 +123,8 @@ final class MapRouteExecutor {
 
         while ContinuousClock.now < deadline {
             let frame = try await game.capture()
-            let command: MapRecognitionWorker.Command = lastPosition == nil ? .relocate : .locate
+            let command: MapRecognitionWorker.Command = lastPosition == nil && !useLocalSearch ? .relocate : .locate
+            useLocalSearch = false
             guard let position = try await worker.recognize(MapPlayerPosition?.self, command: command, image: frame),
                   lastPosition.map({ hypot($0.x - position.x, $0.y - position.y) < 190 }) ?? true else {
                 misses += 1

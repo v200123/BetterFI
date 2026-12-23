@@ -24,6 +24,9 @@ struct MapScriptView: View {
                             .disabled(script == nil)
                     }
                     Button("打开用户路线目录", systemImage: "folder", action: openRoutes)
+                    if let message = model.maps.executionMessage {
+                        Text(message).font(.callout).lineLimit(2).textSelection(.enabled)
+                    }
                 }
                 .padding(8)
                 .disabled(!model.canStartMapTask)
