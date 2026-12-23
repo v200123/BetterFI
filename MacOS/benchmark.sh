@@ -5,6 +5,15 @@ project_dir=${0:A:h}
 mkdir -p "$project_dir/bin"
 resources="$project_dir/bin/Build.noindex/BetterFI.app/Contents/Resources"
 
+# 一条龙离线调度检查不启动游戏，不访问本机已保存的方案。
+if [[ -z "${1:-}" || "${1:-}" == "--one-dragon" ]]; then
+    xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+        "$project_dir"/App/{BetterFIPaths,MapDispatchGroup,MapRouteError,OneDragonFlow}.swift \
+        "$project_dir/Tests/OneDragonChecks.swift" -o "$project_dir/bin/OneDragonChecks"
+    "$project_dir/bin/OneDragonChecks"
+    if [[ "${1:-}" == "--one-dragon" ]]; then exit 0; fi
+fi
+
 # 使用临时目录模拟废纸篓，不接触用户路线和配置组。
 if [[ -z "${1:-}" || "${1:-}" == "--map-deletion" ]]; then
     xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

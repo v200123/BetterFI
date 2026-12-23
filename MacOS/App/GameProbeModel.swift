@@ -38,6 +38,8 @@ final class GameProbeModel {
     }
 
     let maps = MapWorkspace()
+    /// 任务列表与执行状态由主模型持有，切换页面不会重新启动或中断。
+    let oneDragon = OneDragonFlow()
     /// 由应用模型而非设置页持有，切换窗口后 AI 客户端仍能查询任务进度。
     let externalAccess = ExternalAccessService()
     /// 所有任务共用订阅设置，不依赖本机访问服务是否启用。
@@ -1587,6 +1589,7 @@ final class GameProbeModel {
         else if musicMode != nil { items.append("千音雅集") }
         else if let macro = keyMacros.active { items.append("按键宏 · \(macro.title)") }
         else if maps.isRecording { items.append("路线录制") }
+        else if oneDragon.running { items.append("一条龙 · " + oneDragon.message) }
         else if operation != nil { items.append("任务执行中") }
         else if realtimeTask?.isCancelled == false {
             if isAutoPicking { items.append("拾取发键 \(interactionCount) 次") }
@@ -2062,46 +2065,86 @@ final class GameProbeModel {
         }
         let options = maps.options
         run(allowWhilePicking: true) { app in
-            self.maps.executionMessage = "正在准备「\(group.name)」，请保持原神在前台。"
-            // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
-            let started = ContinuousClock.now
-            var completed = 0
-            var finished = false
-            self.notifications.post("group.start", "配置组「\(group.name)」开始执行")
-            defer {
-                var message = "配置组「\(group.name)」" + (finished ? "已完成" : "已中止")
-                if self.notifications.settings.summary {
-                    message += "，已完成 \(completed) 次，耗时 \(started.duration(to: .now).components.seconds) 秒"
-                }
-                if !finished { self.maps.executionMessage = message + " · " + (self.maps.executionMessage ?? "") }
-                self.notifications.post("group.end", message, success: finished)
-            }
-            let game = try await self.prepareMapGame(app)
-            for entry in entries {
-                try Task.checkCancellation()
-                let url = entry.kind == .script
-                    ? URL(fileURLWithPath: entry.file)
-                    : try MapRouteLibrary.resolve(entry.file, under: MapRouteLibrary.routes)
-                for iteration in 1...min(max(entry.repeats, 1), 99) {
-                    self.status = "\(group.name) · \(url.lastPathComponent) · 第 \(iteration) 次"
-                    do {
-                        switch entry.kind {
-                        case .route:
-                            try await self.executeRoute(MapRouteLibrary.read(url), options: options, game: game)
-                        case .script:
-                            try await self.executeMapScript(url, options: options, game: game)
-                        }
-                    } catch {
-                        self.maps.executionMessage = error is CancellationError ? "已取消" : error.localizedDescription
-                        throw error
-                    }
-                    completed += 1
-                }
-            }
-            finished = true
-            self.maps.executionMessage = "配置组「\(group.name)」已完成。 " + (self.maps.executionMessage ?? "")
-            self.status = "配置组「\(group.name)」已完成。"
+            try await self.executeMapGroup(group, entries: entries, options: options, app: app)
         }
+    }
+
+    /// 由调度器或一条龙调用，等待组内所有启用项完成，沿用重试、重复次数和通知逻辑。
+    private func executeMapGroup(_ group: MapDispatchGroup, entries: [MapDispatchGroup.Entry],
+                                 options: MapRouteOptions, app: NSRunningApplication) async throws {
+        maps.executionMessage = "正在准备「\(group.name)」，请保持原神在前台。"
+        // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
+        let started = ContinuousClock.now
+        var completed = 0
+        var finished = false
+        notifications.post("group.start", "配置组「\(group.name)」开始执行")
+        defer {
+            var message = "配置组「\(group.name)」" + (finished ? "已完成" : "已中止")
+            if notifications.settings.summary {
+                message += "，已完成 \(completed) 次，耗时 \(started.duration(to: .now).components.seconds) 秒"
+            }
+            if !finished { maps.executionMessage = message + " · " + (maps.executionMessage ?? "") }
+            notifications.post("group.end", message, success: finished)
+        }
+        let game = try await prepareMapGame(app)
+        for entry in entries {
+            try Task.checkCancellation()
+            let url = entry.kind == .script
+                ? URL(fileURLWithPath: entry.file)
+                : try MapRouteLibrary.resolve(entry.file, under: MapRouteLibrary.routes)
+            for iteration in 1...min(max(entry.repeats, 1), 99) {
+                try Task.checkCancellation()
+                status = "\(group.name) · \(url.lastPathComponent) · 第 \(iteration) 次"
+                do {
+                    switch entry.kind {
+                    case .route:
+                        try await executeRoute(MapRouteLibrary.read(url), options: options, game: game)
+                    case .script:
+                        try await executeMapScript(url, options: options, game: game)
+                    }
+                } catch {
+                    maps.executionMessage = error is CancellationError ? "已取消" : error.localizedDescription
+                    throw error
+                }
+                completed += 1
+            }
+        }
+        finished = true
+        maps.executionMessage = "配置组「\(group.name)」已完成。 " + (maps.executionMessage ?? "")
+        status = "配置组「\(group.name)」已完成。"
+    }
+
+    /// 一整轮共用独占任务，组间不重启拾取、剧情等实时触发。
+    func startOneDragon(from id: UUID? = nil) {
+        guard canStartMapTask else { return }
+        guard captureConnection?.window.isGame != false else {
+            oneDragon.message = "请先停止非原神窗口的截图器。"
+            return
+        }
+        guard let app = gameApplication, PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
+            oneDragon.message = "请先启动原神并进入大世界。"
+            return
+        }
+        let options = maps.options
+        let steps: [OneDragonFlow.RunItem]
+        do { steps = try oneDragon.prepare(groups: maps.groups, from: id) }
+        catch { oneDragon.message = error.localizedDescription; return }
+        run(in: app, allowWhilePicking: true, onFinish: {
+            self.oneDragon.finish(cancelled: Task.isCancelled)
+        }) { app in
+            try await self.oneDragon.execute(steps) { group in
+                try Task.checkCancellation()
+                guard !app.isTerminated else { throw MapRouteError("原神已退出。") }
+                try await self.executeMapGroup(group, entries: group.entries, options: options, app: app)
+            }
+            self.status = self.oneDragon.message
+        }
+    }
+
+    /// 只取消当前一条龙，不改变其他实时功能的偏好。
+    func stopOneDragon() {
+        guard oneDragon.running else { return }
+        operation?.cancel()
     }
 
     func startMapScript(_ url: URL) {
@@ -2653,6 +2696,7 @@ private extension GameProbeModel {
 
     /// 根据当前任务槽返回稳定标识，避免客户端从界面文案猜测任务类型。
     var externalTask: String {
+        if oneDragon.running { return "oneDragon" }
         if gameEntryState.active { return "enterGame" }
         if tcgRunning { return "tcg" }
         if tcgStepRunning { return "tcgStep" }

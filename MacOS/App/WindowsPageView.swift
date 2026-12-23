@@ -9,7 +9,10 @@ struct WindowsPageView: View {
     @State private var entered = false
 
     var body: some View {
-        if let document = WindowsViews.document(WindowsViews.controlPath(name) ?? "View/Pages/\(name)") {
+        if name == "OneDragonFlowPage" {
+            // 任务与配置由本机模型提供，无需加载旧版占位控件树。
+            OneDragonPage(model: session.model) { session.dialog = .dispatcher }
+        } else if let document = WindowsViews.document(WindowsViews.controlPath(name) ?? "View/Pages/\(name)") {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
                                                 theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
