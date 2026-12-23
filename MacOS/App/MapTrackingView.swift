@@ -7,6 +7,8 @@ struct MapTrackingView: View {
     let model: GameProbeModel
     @State private var showsSettings = false
     @State private var isImporting = false
+    /// 仅在手动打开后创建视频分析会话。
+    @State private var learnsVideo = false
 
     var body: some View {
         @Bindable var maps = model.maps
@@ -43,6 +45,8 @@ struct MapTrackingView: View {
                     catch { model.showMapError(error) }
                 }
                 .disabled(!model.canStartMapTask || maps.route.points.isEmpty)
+                Button("视频路线学习", systemImage: "film") { learnsVideo = true }
+                    .disabled(!model.canStartMapTask)
                 Text("在大小地图显示路线，自己控制角色。").font(.callout).foregroundStyle(.secondary)
             }
             MapNavigationControls(model: model)
@@ -84,6 +88,7 @@ struct MapTrackingView: View {
             MapRoutePointList(workspace: maps)
                 .disabled(model.hasExclusiveTask)
         }
+        .sheet(isPresented: $learnsVideo) { VideoRouteLearningView(model: model) }
         .sheet(isPresented: $showsSettings) {
             MapRouteSettingsView(options: $maps.options) {
                 do { try maps.saveOptions() } catch { model.showMapError(error) }

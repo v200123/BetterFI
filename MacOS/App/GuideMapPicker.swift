@@ -44,7 +44,7 @@ struct GuideMapPicker: View {
                 if loading {
                     ProgressView()
                 } else if let preview {
-                    canvas(preview.image)
+                    Self.canvas(preview.image, selection: $area)
                 } else {
                     Text(issue ?? "请选择当前桌面上正在播放攻略的窗口。")
                         .multilineTextAlignment(.center).padding()
@@ -105,8 +105,9 @@ struct GuideMapPicker: View {
     }
 
     /// 手势挂在图像上，不计入等比缩放留下的空白。放大图固定在选区另一侧。
-    private func canvas(_ image: CGImage) -> some View {
-        GeometryReader { proxy in
+    static func canvas(_ image: CGImage, selection: Binding<CGRect>) -> some View {
+        let area = selection.wrappedValue
+        return GeometryReader { proxy in
             let pixels = CGSize(width: image.width, height: image.height)
             let scale = min(proxy.size.width / pixels.width, proxy.size.height / pixels.height)
             Image(decorative: image, scale: 1).resizable()
@@ -120,7 +121,7 @@ struct GuideMapPicker: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
-                    area = Self.square(from: drag.startLocation, to: drag.location, scale: scale, pixels: pixels)
+                    selection.wrappedValue = Self.square(from: drag.startLocation, to: drag.location, scale: scale, pixels: pixels)
                 })
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                 .overlay(alignment: area.midX < pixels.width / 2 ? .bottomTrailing : .bottomLeading) {

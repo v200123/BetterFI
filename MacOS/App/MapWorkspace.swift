@@ -92,6 +92,21 @@ final class MapWorkspace {
         try Self.write(records, file: "MapRouteRuns.json")
     }
 
+    /// 视频路线只包含坐标。先保存全部路段再发布配置组，避免误触发未核验的自动移动。
+    func saveLearnedRoutes(_ trace: VideoRouteTrace, name: String) throws {
+        guard !trace.segments.isEmpty else { throw MapRouteError("没有可保存的路段。") }
+        var group = MapDispatchGroup(name: "视频 · " + name)
+        for index in trace.segments.indices {
+            let route = trace.route(at: index, name: name)
+            let fileName = route.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: "\\", with: "-")
+            let file = try MapRouteLibrary.importRoute(route, named: fileName + ".json")
+            group.entries.append(.init(file: file, enabled: false))
+        }
+        let updated = groups + [group]
+        try Self.write(updated, file: "MapDispatchGroups.json")
+        groups = updated
+    }
+
     func saveOptions() throws { try Self.write(options, file: "MapRouteOptions.json") }
     func saveGroups() throws { try Self.write(groups, file: "MapDispatchGroups.json") }
 
