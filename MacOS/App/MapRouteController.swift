@@ -1,0 +1,72 @@
+import Foundation
+
+/// 一次路线固定使用同一套控制器仿真键位，底层发键和取消仍由游戏会话负责。
+struct MapRouteController {
+    /// 在启动任务时固定，保证移动、战斗和拾取使用同一方案。
+    let layout: ControllerKeyboardLayout
+
+    /// 读取本机偏好。路线文件本身不能主动打开手柄模式。
+    static func resolve(options: MapRouteOptions, enabled: Bool, layout: ControllerKeyboardLayout,
+                        needsPickup: Bool, pickEnabled: Bool) throws -> Self? {
+        guard options.useController == true else { return nil }
+        guard enabled else { throw MapRouteError("请先在首页开启手柄模式，并在原神中切换到手柄。") }
+        guard !needsPickup || pickEnabled else {
+            throw MapRouteError("请在手柄适配中开启手柄拾取，或关闭路线自动拾取并移除周围拾取动作。")
+        }
+        guard options.partyName.isEmpty, !options.recoverAtStatue, (options.varesaSlot ?? 0) == 0,
+              options.gadgetIntervalSeconds == 0 else {
+            throw MapRouteError("手柄路线请留空队伍名称，关闭神像回血、瓦雷莎赶路和定时小道具。")
+        }
+        if options.guardianSlot > 0 && options.walkingSlot > 0 && options.guardianIntervalSeconds > 0 {
+            _ = try Self(layout: layout).skillKey()
+        }
+        return Self(layout: layout)
+    }
+
+    /// 全程只放行已映射的动作，避免走到一半才在手柄界面发送键鼠操作。
+    func validate(_ point: MapRoutePoint, prefix: String) throws {
+        guard point.type != "orientation" else { throw MapRouteError("\(prefix)需要右摇杆转向，手柄路线暂不支持。") }
+        switch point.action {
+        case "", "force_tp", "log_output", "stop_flying", "pick_around": break
+        case "combat_script":
+            for command in try MapCombatCommands.parse(point.actionParameters) {
+                if ["e", "skill", "战技"].contains(command.name) { _ = try skillKey() }
+            }
+        default: throw MapRouteError("\(prefix)的动作「\(point.action)」暂未适配手柄路线。")
+        }
+    }
+
+    /// 右扳机仅在系统提供键盘映射时可用。
+    func skillKey() throws -> Int {
+        guard let code = layout.rightTriggerCode else {
+            throw MapRouteError("手柄路线的元素战技需要在系统和 BetterFI 同时选择「仅键盘」。")
+        }
+        return code
+    }
+
+    /// 与手柄设置预览、按键宏共用面键和肩键映射。
+    func key(_ button: PlayCoverGame.EmulatedControllerButton) -> Int {
+        button.key(for: layout).code
+    }
+
+    /// 单人队伍的 1～4 号位通过手柄方向键选择。
+    func slotKey(_ slot: Int) -> Int {
+        let buttons: [PlayCoverGame.EmulatedControllerButton] = [.up, .right, .left, .down]
+        return key(buttons[slot - 1])
+    }
+
+    /// 小地图角度顺时针增大。每次重新定位后，选择相对镜头最近的左摇杆方向。
+    func movementKeys(difference: Double) -> [Int] {
+        let sector = Int((difference.truncatingRemainder(dividingBy: 360) / 45).rounded())
+        switch (sector + 8) % 8 {
+        case 0: return [key(.stickUp)]
+        case 1: return [key(.stickUp), key(.stickRight)]
+        case 2: return [key(.stickRight)]
+        case 3: return [key(.stickDown), key(.stickRight)]
+        case 4: return [key(.stickDown)]
+        case 5: return [key(.stickDown), key(.stickLeft)]
+        case 6: return [key(.stickLeft)]
+        default: return [key(.stickUp), key(.stickLeft)]
+        }
+    }
+}

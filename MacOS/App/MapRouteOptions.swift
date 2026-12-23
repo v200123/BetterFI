@@ -21,6 +21,8 @@ struct MapRouteOptions: Codable, Equatable, Sendable {
     var miningSlot = 0
     var lootSlot = 0
     var fightStrategy = ""
+    /// 旧版偏好没有此字段，默认继续按原来的键鼠路线执行。
+    var useController: Bool?
     var autoPick = true
     var retryCount = 0
     var cooldownHours = 0

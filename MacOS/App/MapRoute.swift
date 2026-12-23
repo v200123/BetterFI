@@ -47,6 +47,11 @@ struct MapRoute: Sendable {
 
     var config: [String: MapRouteValue] { fields["config"]?.object ?? [:] }
 
+    /// 路线与本机设置均允许时才在移动途中和目标点拾取。
+    func autoPickEnabled(_ preference: Bool) -> Bool {
+        preference && config["realtime_triggers"]?.object?["AutoPick"] != .bool(false)
+    }
+
     /// 写入前验证坐标，避免将编辑器中的无效数字写回原文件。
     func encoded() throws -> Data {
         try validateCoordinates()

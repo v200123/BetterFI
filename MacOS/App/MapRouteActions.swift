@@ -20,7 +20,7 @@ enum MapRouteActions {
         supported.first(where: { $0.code == action })?.title ?? action
     }
 
-    @MainActor static func validate(_ route: MapRoute, options: MapRouteOptions) throws {
+    @MainActor static func validate(_ route: MapRoute, options: MapRouteOptions, controller: MapRouteController?) throws {
         guard !route.points.isEmpty else { throw MapRouteError("路线没有路径点。") }
         let types = ["path", "target", "teleport", "orientation"]
         let modes = ["walk", "run", "dash", "climb", "fly", "jump", "swim"]
@@ -37,8 +37,9 @@ enum MapRouteActions {
             if point.type == "teleport", !["", "force_tp", "log_output"].contains(point.action) {
                 throw MapRouteError("\(prefix)的传送动作与点位类型不匹配。")
             }
+            try controller?.validate(point, prefix: prefix)
             if point.action == "set_time" { _ = try MapGameActions.parseClock(point.actionParameters) }
-            if point.action == "combat_script" || point.action == "fight" {
+            if controller == nil && (point.action == "combat_script" || point.action == "fight") {
                 let script = point.action == "fight" && point.actionParameters.isEmpty ? options.fightStrategy : point.actionParameters
                 _ = try MapCombatCommands.parse(script)
             }

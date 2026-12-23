@@ -1985,7 +1985,8 @@ final class GameProbeModel {
     func startRoute(_ route: MapRoute) {
         let options = maps.options
         do {
-            try MapRouteActions.validate(route, options: options)
+            let controller = try routeController(for: route, options: options)
+            try MapRouteActions.validate(route, options: options, controller: controller)
         } catch {
             status = error.localizedDescription
             return
@@ -2123,6 +2124,13 @@ final class GameProbeModel {
         return try await MapGameSession(app: app, windowID: windowID)
     }
 
+    /// 直接运行、调度器和 JS 路线均需检查本机手柄偏好。
+    private func routeController(for route: MapRoute, options: MapRouteOptions) throws -> MapRouteController? {
+        let needsPickup = route.autoPickEnabled(options.autoPick) || route.points.contains { $0.action == "pick_around" }
+        return try MapRouteController.resolve(options: options, enabled: controllerMode.enabled, layout: controllerLayout,
+                                              needsPickup: needsPickup, pickEnabled: controllerPickEnabled)
+    }
+
     private func executeRoute(_ route: MapRoute, options: MapRouteOptions, game: MapGameSession) async throws {
         guard let scene = MapRouteScene(rawValue: route.mapName) else {
             throw MapRouteError("未知地图：\(route.mapName)。")
@@ -2134,20 +2142,24 @@ final class GameProbeModel {
             status = "已跳过冷却中的路线「\(route.name)」。"
             return
         }
+        let controller = try routeController(for: route, options: options)
+        if controller != nil { try game.requireControllerGame() }
         let retries = min(max(options.retryCount, 0), 5)
         var attempt = 0
         var recovered = false
         while true {
-            let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options) {
+            let executor = MapRouteExecutor(game: game, scene: scene, method: route.matchingMethod, options: options, controller: controller) {
                 self.status = $0
             } pick: { image in
                 try Task.checkCancellation()
                 self.frame = image
+                // 手柄跑图过程中关闭拾取，禁止回退到键鼠交互键。
+                if controller != nil && !self.controllerPickEnabled { return false }
                 if self.controllerPickEnabled {
                     guard try await self.confirmedControllerPick(image, recapture: { try await game.capture() }) != nil else {
                         return false
                     }
-                    return try await game.pickWithController()
+                    return try await game.pickWithController(layout: controller?.layout ?? self.controllerLayout)
                 }
                 let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
                 guard prompt.detected, !prompt.isTransitioning else { return false }

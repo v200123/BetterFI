@@ -11,6 +11,8 @@ final class MapRouteExecutor {
     private let teleporter: MapRouteTeleporter
     private let gameActions: MapGameActions
     private let options: MapRouteOptions
+    /// 仅显式开启手柄跑图后，按该布局映射移动和战斗。
+    private let controller: MapRouteController?
     private let status: (String) -> Void
     private let pick: (CGImage) async throws -> Bool
     private var previousMode: String?
@@ -21,11 +23,12 @@ final class MapRouteExecutor {
     /// 元素采集按槽位记录战技就绪时间，普攻采集不等待。
     private var collectionReady: [Int: ContinuousClock.Instant] = [:]
 
-    init(game: MapGameSession, scene: MapRouteScene, method: String, options: MapRouteOptions,
+    init(game: MapGameSession, scene: MapRouteScene, method: String, options: MapRouteOptions, controller: MapRouteController?,
          status: @escaping (String) -> Void, pick: @escaping (CGImage) async throws -> Bool) {
         self.game = game
         self.scene = scene
         self.options = options
+        self.controller = controller
         self.status = status
         self.pick = pick
         worker = MapRecognitionWorker(scene: scene, method: method)
@@ -44,10 +47,9 @@ final class MapRouteExecutor {
     }
 
     private func execute(_ route: MapRoute) async throws {
-        try MapRouteActions.validate(route, options: options)
+        try MapRouteActions.validate(route, options: options, controller: controller)
         if !options.partyName.isEmpty { try await gameActions.switchParty(named: options.partyName) }
-        let triggers = route.config["realtime_triggers"]?.object
-        let enablePick = options.autoPick && triggers?["AutoPick"] != .bool(false)
+        let enablePick = route.autoPickEnabled(options.autoPick)
         for (index, point) in route.points.enumerated() {
             try Task.checkCancellation()
             status("\(route.name) · \(index + 1)/\(route.points.count) · \(MapRouteActions.title(point.action))")
@@ -56,7 +58,14 @@ final class MapRouteExecutor {
                     try await healIfNeeded(near: point)
                 }
                 if point.type == "teleport" {
-                    lastPosition = try await teleporter.teleport(to: point)
+                    if controller != nil {
+                        let label = point.fields["point_ext_params"]?.object?["description"]?.string ?? ""
+                        let coordinates = String(format: "%.0f，%.0f", point.x, point.y)
+                        status("\(route.name) · 第 \(index + 1) 点 · 请手动传送 \(label)（\(coordinates)），90 秒内落地后自动继续。")
+                        lastPosition = try await teleporter.waitForManualArrival(at: point)
+                    } else {
+                        lastPosition = try await teleporter.teleport(to: point)
+                    }
                     previousMode = nil
                 } else {
                     try await switchCharacter(to: options.walkingSlot)
@@ -87,7 +96,8 @@ final class MapRouteExecutor {
 
     /// 使用连续坐标反馈走向目标，中断定位时停止输入，避免按旧坐标盲走。
     private func move(to point: MapRoutePoint, nextMode: String?, enablePick: Bool) async throws {
-        let tolerance: Double = point.type == "target" ? 4.5 : 10
+        // 手柄固定路线的连续短点可能仅相距数米，靠近后再触发动作。
+        let tolerance: Double = controller == nil ? (point.type == "target" ? 4.5 : 10) : (point.type == "target" ? 1.6 : 3.5)
         let deadline = ContinuousClock.now + .seconds(60)
         let orientationOnly = point.type == "orientation"
         var lastBest = Double.infinity
@@ -112,18 +122,20 @@ final class MapRouteExecutor {
             lastPosition = position
             misses = 0
             let distance = position.distance(to: point)
-            if distance <= tolerance && !orientationOnly { return }
+            if distance <= tolerance && !orientationOnly && controller == nil { return }
             if orientationOnly && distance < 0.5 { return }
 
             guard position.confidence >= 0.2 else {
                 headingMisses += 1
-                if headingMisses >= 10 { throw MapRouteError("无法读取镜头朝向。请确认小地图方向锁定和键鼠界面。") }
+                if headingMisses >= 10 { throw MapRouteError("无法读取镜头朝向。请确认小地图方向锁定且游戏主界面可见。") }
                 try await Task.sleep(for: .milliseconds(150))
                 continue
             }
             headingMisses = 0
             let difference = angleDifference(position.bearing(to: point), position.heading)
-            if abs(difference) > (orientationOnly ? 5 : 14) {
+            // 手柄用左摇杆修正路线，保留当前镜头方向。
+            if controller != nil && distance <= tolerance { return }
+            if controller == nil && abs(difference) > (orientationOnly ? 5 : 14) {
                 let ratio = abs(difference) > 45 ? 3.0 : 1.7
                 try game.rotate(dx: Int((difference * ratio).rounded()))
                 try await Task.sleep(for: .milliseconds(105))
@@ -140,8 +152,11 @@ final class MapRouteExecutor {
             } else if steady >= 11 {
                 guard recoveryCount < 2 else { throw MapRouteError("路线卡住，尝试脱困后仍无法前进。") }
                 recoveryCount += 1
-                try await game.keys([kVK_ANSI_S], .milliseconds(220))
-                try await game.keys([kVK_Space, kVK_ANSI_W], .milliseconds(480))
+                let back = controller?.movementKeys(difference: difference + 180) ?? [kVK_ANSI_S]
+                let forward = controller?.movementKeys(difference: difference) ?? [kVK_ANSI_W]
+                try await game.keys(back, .milliseconds(220))
+                try await Task.sleep(for: .milliseconds(80))
+                try await game.keys([jumpKey] + forward, .milliseconds(480))
                 try await Task.sleep(for: .milliseconds(150))
                 steady = 0
                 lastBest = distance
@@ -149,7 +164,7 @@ final class MapRouteExecutor {
             }
 
             if steps == 0 && previousMode != point.moveMode && point.moveMode == "fly" {
-                try await game.key(kVK_Space)
+                try await game.key(jumpKey)
                 try await Task.sleep(for: .milliseconds(260))
             }
             try await maintainParty()
@@ -170,12 +185,14 @@ final class MapRouteExecutor {
                 if let slot = options.varesaSlot, lastWalkSlot == slot {
                     try await switchCharacter(to: options.walkingSlot)
                 }
-                try await advance(mode: point.moveMode, distance: distance)
+                try await advance(mode: point.moveMode, distance: distance, difference: difference)
             }
             steps += 1
             steady += 1
-            if enablePick && steps.isMultiple(of: 3) { _ = try await pick(try await game.capture()) }
             try await Task.sleep(for: .milliseconds(90))
+            if enablePick && steps.isMultiple(of: 3), try await pick(try await game.capture()) {
+                try await Task.sleep(for: .milliseconds(125))
+            }
         }
         throw MapRouteError("走向目标点超时。")
     }
@@ -187,15 +204,30 @@ final class MapRouteExecutor {
         return delta
     }
 
-    private func advance(mode: String, distance: Double) async throws {
+    /// 打开风之翼、跳跃和脱困都使用手柄 A。
+    private var jumpKey: Int { controller?.key(.south) ?? kVK_Space }
+
+    /// 移动和战斗共用冲刺键。
+    private var dashKey: Int { controller?.key(.rightShoulder) ?? kVK_Shift }
+
+    /// 通过同一按压时长区分普攻、重击与下落攻击。
+    private func attack(hold: Duration = .milliseconds(85)) async throws {
+        if let controller {
+            try await game.key(controller.key(.east), hold)
+        } else {
+            try await game.attack(hold: hold)
+        }
+    }
+
+    private func advance(mode: String, distance: Double, difference: Double = 0) async throws {
         let duration = Duration.milliseconds(Int(min(max(distance * 9, 130), 475)))
         let modifier: Int?
         switch mode {
-        case "run", "dash": modifier = distance > 18 ? kVK_Shift : nil
-        case "jump": modifier = kVK_Space
+        case "run", "dash": modifier = distance > 18 ? dashKey : nil
+        case "jump": modifier = jumpKey
         default: modifier = nil
         }
-        var keys: [Int] = [kVK_ANSI_W]
+        var keys = controller?.movementKeys(difference: difference) ?? [kVK_ANSI_W]
         if let modifier { keys.append(modifier) }
         try await game.keys(keys, duration)
     }
@@ -207,7 +239,7 @@ final class MapRouteExecutor {
         if options.guardianSlot > 0, options.walkingSlot > 0, interval > .zero,
            lastGuardianSkill.map({ now - $0 >= interval }) ?? true {
             try await switchCharacter(to: options.guardianSlot)
-            try await game.key(kVK_ANSI_E, options.guardianHold ? .milliseconds(700) : .milliseconds(100))
+            try await game.key(controller?.skillKey() ?? kVK_ANSI_E, options.guardianHold ? .milliseconds(700) : .milliseconds(100))
             try await Task.sleep(for: .milliseconds(330))
             try await switchCharacter(to: options.walkingSlot)
             lastGuardianSkill = .now
@@ -222,7 +254,7 @@ final class MapRouteExecutor {
 
     private func switchCharacter(to slot: Int) async throws {
         guard slot > 0, MapRouteOptions.slotKeys.indices.contains(slot - 1), slot != lastWalkSlot else { return }
-        try await game.key(MapRouteOptions.slotKeys[slot - 1])
+        try await game.key(controller?.slotKey(slot) ?? MapRouteOptions.slotKeys[slot - 1])
         try await Task.sleep(for: .milliseconds(280))
         lastWalkSlot = slot
     }
@@ -270,11 +302,11 @@ final class MapRouteExecutor {
             try await Task.sleep(for: .milliseconds(300))
         case "stop_flying":
             if let wait = Int(point.actionParameters), (0...15000).contains(wait) {
-                try await game.key(kVK_Space)
+                try await game.key(jumpKey)
                 try await Task.sleep(for: .milliseconds(wait))
-                try await game.key(kVK_Space)
+                try await game.key(jumpKey)
             } else {
-                try await game.attack()
+                try await attack()
             }
             try await Task.sleep(for: .milliseconds(450))
         case "pick_around":
@@ -334,6 +366,7 @@ final class MapRouteExecutor {
         for _ in 0..<turns {
             for key in [kVK_ANSI_A, kVK_ANSI_W, kVK_ANSI_D, kVK_ANSI_S] {
                 try await game.key(key, .milliseconds(260))
+                try await Task.sleep(for: .milliseconds(90))
                 try await collect(limit: 4)
             }
         }
@@ -371,14 +404,14 @@ final class MapRouteExecutor {
             case "attack", "普攻", "普通攻击":
                 // 原版 attack(n) 每 200 毫秒点按一次；持续按住鼠标是 charge(n)。
                 for _ in 0..<command.attackCount {
-                    try await game.attack()
+                    try await attack()
                     try await Task.sleep(for: .milliseconds(115))
                 }
-            case "charge", "重击": try await game.attack(hold: .seconds(command.seconds ?? 0.9))
-            case "e", "skill", "战技": try await game.key(kVK_ANSI_E, hold)
-            case "q", "burst", "爆发": try await game.key(kVK_ANSI_Q, hold)
-            case "jump", "j", "跳跃": try await game.key(kVK_Space, hold)
-            case "dash", "冲刺": try await game.key(kVK_Shift, hold)
+            case "charge", "重击": try await attack(hold: .seconds(command.seconds ?? 0.9))
+            case "e", "skill", "战技": try await game.key(controller?.skillKey() ?? kVK_ANSI_E, hold)
+            case "q", "burst", "爆发": try await game.key(controller?.key(.north) ?? kVK_ANSI_Q, hold)
+            case "jump", "j", "跳跃": try await game.key(jumpKey, hold)
+            case "dash", "冲刺": try await game.key(dashKey, hold)
             case "w": try await game.key(kVK_ANSI_W, hold)
             case "a": try await game.key(kVK_ANSI_A, hold)
             case "s": try await game.key(kVK_ANSI_S, hold)

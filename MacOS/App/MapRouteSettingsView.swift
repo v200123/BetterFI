@@ -10,6 +10,13 @@ struct MapRouteSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("路线运行设置").font(.title2.weight(.semibold))
             Form {
+                Toggle("手柄跑图（实验）", isOn: Binding(get: { options.useController == true }, set: {
+                    options.useController = $0
+                }))
+                if options.useController == true {
+                    Text("请开启首页手柄模式，使用游戏默认手柄键位并锁定小地图方向。传送需手动完成，落地后自动继续。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Toggle("执行中自动拾取", isOn: $options.autoPick)
                 Stepper("失败后重试 \(options.retryCount) 次", value: $options.retryCount, in: 0...5)
                 TextField("账号标记", text: $options.account, prompt: Text("用于区分各账号的路线冷却"))

@@ -13,6 +13,9 @@ enum ControllerKeyboardLayout: String, CaseIterable, Sendable {
     /// 各功能共享同一份 BetterFI 偏好，不改动游戏或系统设置。
     static let storageKey = "ControllerKeyboardLayout"
 
+    /// 仅键盘方案使用 R 模拟 RT，键盘和鼠标方案的 R 已分配给 RB。
+    var rightTriggerCode: Int? { self == .keyboardOnly ? kVK_ANSI_R : nil }
+
     /// 与系统面板一致的方案名称。
     var title: String { self == .keyboardOnly ? "仅键盘" : "键盘和鼠标" }
 

@@ -159,8 +159,8 @@ enum KeyMacroScript {
             if let button = controllerButtons[name] { return UInt16(button.key(for: layout).code) }
             // 用户提供的「仅键盘」示意图中 L2 是 Tab、R2 是 R。键鼠方案这两个键用于肩键。
             if name == "pad.rt" || name == "pad.lt" {
-                guard layout == .keyboardOnly else { throw error("「\(layout.title)」控制方案暂未映射「\(name)」") }
-                return UInt16(name == "pad.lt" ? kVK_Tab : kVK_ANSI_R)
+                guard let rt = layout.rightTriggerCode else { throw error("「\(layout.title)」控制方案暂未映射「\(name)」") }
+                return UInt16(name == "pad.lt" ? kVK_Tab : rt)
             }
             throw error("无法识别手柄按键「\(name)」")
         }

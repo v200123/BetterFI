@@ -90,6 +90,37 @@ final class MapRouteTeleporter {
         throw MapRouteError("没有识别到「\(anchor.name)」的传送确认按钮。")
     }
 
+    /// 手柄模式仅观察画面，不在手柄界面发送 M 或模拟鼠标拖动。
+    func waitForManualArrival(at point: MapRoutePoint) async throws -> MapPlayerPosition {
+        let catalog = try MapTeleportCatalog.load()
+        let anchor = catalog.nearest(to: point, on: scene)?.1
+        let target = Self.landingPoint(for: point, anchor: anchor)
+        let deadline = ContinuousClock.now + .seconds(90)
+        var previous: MapPlayerPosition?
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(550))
+            let frame = try await game.capture()
+            // 地图和加载画面可能包含相同地形。连续两帧识别到稳定朝向和落点才继续。
+            guard try await !inspect(frame).isMapOpen,
+                  let position = try await worker.recognize(MapPlayerPosition?.self,
+                      command: previous == nil ? .relocate : .locate, image: frame),
+                  position.confidence >= 0.2, position.distance(to: target) <= 12 else {
+                previous = nil
+                continue
+            }
+            if let previous, hypot(position.x - previous.x, position.y - previous.y) <= 3 { return position }
+            previous = position
+        }
+        throw MapRouteError("未确认手动传送落地，请核对锚点、小地图方向锁定和游戏主界面。")
+    }
+
+    /// 内置坐标按 Y、高度、X 存储。仅在靠近该图标时使用校正，保留自定义精确位置。
+    static func landingPoint(for point: MapRoutePoint, anchor: MapTeleportCatalog.Destination?) -> MapRoutePoint {
+        guard let anchor, hypot(anchor.x - point.x, anchor.y - point.y) <= 12,
+              let location = anchor.tranPosition, location.count >= 3 else { return point }
+        return MapRoutePoint(x: location[2], y: location[0])
+    }
+
     private func switchArea(_ names: [String], on frame: CGImage) async throws {
         let scale = min(Double(frame.width) / 1920, 1)
         let button = CGPoint(x: 1 - 160 * scale / Double(frame.width), y: 1 - 60 * scale / Double(frame.height))

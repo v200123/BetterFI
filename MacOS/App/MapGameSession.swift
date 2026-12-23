@@ -65,11 +65,18 @@ final class MapGameSession {
         try await keys([code], duration)
     }
 
-    /// 路线上的自动拾取与实时拾取共用手柄按键，不改变路线的其他输入。
-    func pickWithController() async throws -> Bool {
+    /// 手柄仿真只面向原神，避免对截图器所选的其他应用发键。
+    func requireControllerGame() throws {
         try checkForeground()
-        guard PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else { throw MapRouteError("手柄拾取仅支持原神窗口。") }
-        return try await PlayCoverGame.tapControllerPick(in: app, layout: .selected()) != nil
+        guard PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
+            throw MapRouteError("手柄操作仅支持原神窗口。")
+        }
+    }
+
+    /// 路线上的自动拾取与实时拾取共用手柄按键，不改变路线的其他输入。
+    func pickWithController(layout: ControllerKeyboardLayout = .selected()) async throws -> Bool {
+        try requireControllerGame()
+        return try await PlayCoverGame.tapControllerPick(in: app, layout: layout) != nil
     }
 
     /// 按住纳西妲战技并转动一周，最后释放键盘事件。
