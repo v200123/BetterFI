@@ -111,10 +111,25 @@ actor MapRecognitionWorker {
         }
     }
 
+    /// 定位和朝向只读取左上角。与识别进程 GetMiniMapRect 共用 1920 宽度基准，
+    /// 保留原始横向比例和 JPEG 边缘余量，避免为无关的整幅游戏画面编解码。
+    nonisolated static func mapInput(_ image: CGImage, command: Command) -> CGImage {
+        switch command {
+        case .locate, .relocate, .heading:
+            // 小地图底边在基准画布的第 231 行。保留至少一个完整 JPEG 编码块。
+            let width = min(image.width, 1920)
+            let height = min(image.height, Int(ceil(231 * Double(width) / 1920)) + 19)
+            guard width < image.width || height < image.height else { return image }
+            return image.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)) ?? image
+        default:
+            return image
+        }
+    }
+
     private func encode(_ image: CGImage, command: Command) throws -> Data {
         let sample = switch command {
         case .skillCooldownHUD, .skillCooldownTeam: try normalizedSkillFrame(image)
-        default: image
+        default: Self.mapInput(image, command: command)
         }
         let encoded = NSMutableData()
         let lossless = command == .combatTarget || command == .fishingInterface || command == .skillCooldownNumber

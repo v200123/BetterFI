@@ -5,6 +5,15 @@ project_dir=${0:A:h}
 mkdir -p "$project_dir/bin"
 resources="$project_dir/bin/Build.noindex/BetterFI.app/Contents/Resources"
 
+# 只生成测试画面，无需预先构建应用或连接游戏。
+if [[ "${1:-}" == "--map-input" ]]; then
+    xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+        "$project_dir"/App/{MapRecognitionWorker,MapMaskProjection,MapRouteError,MapRouteScene}.swift \
+        "$project_dir/Tests/MapRecognitionInputChecks.swift" -o "$project_dir/bin/MapRecognitionInputChecks"
+    "$project_dir/bin/MapRecognitionInputChecks"
+    exit 0
+fi
+
 # 独立偏好域和资源目录，复现系统 OCR 异常并用记录器代替游戏输入。
 if [[ -z "${1:-}" || "${1:-}" == "--controller-replies" ]]; then
     reply_tests=$(mktemp -d "$project_dir/bin/.reply-checks.XXXXXXXX")
