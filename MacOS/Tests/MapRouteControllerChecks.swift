@@ -6,6 +6,20 @@ import Foundation
 struct MapRouteControllerChecks {
     /// 校验启动条件、两套控制方案及可选的本地路线样本。
     @MainActor static func main() throws {
+        // 只接收 pathing 目录，仓库其他脚本和无效路径不能进入导入清单。
+        let index = Data(#"""
+        {"indexes":[
+            {"name":"js","type":"directory","children":[{"type":"file","name":"skip.json"}]},
+            {"name":"pathing","type":"directory","children":[
+                {"name":"..","type":"directory","children":[{"type":"file","name":"outside.json"}]},
+                {"name":"锄地","type":"directory","children":[
+                    {"type":"file","name":"main.js"},{"type":"file","name":"路.json"},{"type":"file","name":"路.json"}
+                ]}
+            ]}
+        ]}
+        """#.utf8)
+        let items = try MapRouteRepository.parse(index)
+        precondition(items.count == 1 && items.first?.id == "锄地/路.json")
         var options = MapRouteOptions()
         let old = try JSONEncoder().encode(options)
         let decoded = try JSONDecoder().decode(MapRouteOptions.self, from: old)
@@ -59,8 +73,31 @@ struct MapRouteControllerChecks {
             route.points[0].actionParameters = "e(hold)"
             let skillAllowed = (try? MapRouteActions.validate(route, options: options, controller: controller)) != nil
             precondition(skillAllowed == keyboard)
-            route.points[0].actionParameters = "keypress(VK_F)"
+            // 拾取走 X 白名单，成对按键合并成一次有时限的按压。
+            route.points[0].actionParameters = "keypress(VK_F), keydown(w),wait(0.5),keyup(w), keypress(space),keypress(q)"
+            let mapped = try controller.commands(for: route.points[0], options: options)
+            precondition(mapped.map(\.name) == ["keypress(f)", "w", "jump", "q"] && mapped[1].seconds == 0.5)
+            let noPick = MapRouteController(layout: layout, pickEnabled: false)
+            precondition((try? noPick.commands(for: route.points[0], options: options)) == nil)
+            precondition((try? MapCombatCommands.parse("keypress(VK_F)")) == nil)
+            for invalid in ["keydown(w)", "keydown(w),wait(1),keyup(d)", "keypress(escape)", "keydown(e),wait(31),keyup(e)"] {
+                route.points[0].actionParameters = invalid
+                precondition((try? MapRouteActions.validate(route, options: options, controller: controller)) == nil)
+            }
+            // 同坐标收尾点只附加等待动作，真正需要转向的点仍须拒绝。
+            route.points[0].action = "fight"
+            route.points[0].actionParameters = ""
+            let defaultFight = try controller.commands(for: route.points[0], options: options)
+            precondition(defaultFight.first?.name == "attack")
+            var custom = options
+            custom.fightStrategy = "q"
+            let strategy = try controller.commands(for: route.points[0], options: custom)
+            precondition(strategy.first?.name == "q")
+            route.points.append(MapRoutePoint(x: 5, y: 5, type: "orientation"))
+            try MapRouteActions.validate(route, options: options, controller: controller)
+            route.points[1].x += 1
             precondition((try? MapRouteActions.validate(route, options: options, controller: controller)) == nil)
+            route.points.removeLast()
             route.points[0].action = "use_gadget"
             precondition((try? MapRouteActions.validate(route, options: options, controller: controller)) == nil)
             try MapRouteActions.validate(route, options: decoded, controller: nil)

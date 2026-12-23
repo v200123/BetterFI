@@ -74,7 +74,8 @@ final class MapRouteExecutor {
                         lastPosition = try await teleporter.teleport(to: point)
                     }
                     previousMode = nil
-                } else {
+                } else if controller == nil || point.type != "orientation" {
+                    // 手柄同坐标朝向点只执行下方的附加动作，避免战斗后折返。
                     try await switchCharacter(to: options.walkingSlot)
                     let nextMode = index + 1 < route.points.count ? route.points[index + 1].moveMode : nil
                     try await move(to: point, nextMode: nextMode, enablePick: enablePick)
@@ -351,11 +352,11 @@ final class MapRouteExecutor {
             try await Task.sleep(for: .milliseconds(150))
             try await game.key(kVK_ANSI_T)
             try await Task.sleep(for: .milliseconds(500))
-        case "combat_script":
-            try await fight(MapCombatCommands.parse(point.actionParameters))
-        case "fight":
-            let script = point.actionParameters.isEmpty ? options.fightStrategy : point.actionParameters
-            try await autoFight(MapCombatCommands.parse(script))
+        case "combat_script", "fight":
+            let automatic = point.action == "fight"
+            let script = automatic && point.actionParameters.isEmpty ? options.fightStrategy : point.actionParameters
+            let commands = try controller?.commands(for: point, options: options) ?? MapCombatCommands.parse(script)
+            if automatic { try await autoFight(commands) } else { try await fight(commands) }
         case "fishing":
             try await MapFishingTask(game: game, worker: worker).run()
             lastPosition = nil
@@ -395,14 +396,16 @@ final class MapRouteExecutor {
             if let target = try await worker.recognize(MapScreenPoint?.self, command: .combatTarget, image: image) {
                 sawEnemy = true
                 emptyFrames = 0
-                try game.rotate(dx: Int(((target.x - 0.5) * 280).rounded()))
+                // 手柄只打当前视野内的目标，不发送鼠标转向事件。
+                if controller == nil { try game.rotate(dx: Int(((target.x - 0.5) * 280).rounded())) }
                 try await Task.sleep(for: .milliseconds(120))
                 try await fight(commands)
             } else {
                 emptyFrames += 1
                 if sawEnemy && emptyFrames >= 6 { return }
-                if !sawEnemy && emptyFrames >= 11 { throw MapRouteError("没有识别到敌人血条。") }
-                try game.rotate(dx: sawEnemy ? 38 : 92)
+                if !sawEnemy && emptyFrames >= (controller == nil ? 11 : 32) { throw MapRouteError("没有识别到敌人血条。") }
+                if controller == nil { try game.rotate(dx: sawEnemy ? 38 : 92) }
+                else if !sawEnemy && emptyFrames == 1 { status("未看到敌人血条，请将镜头转向敌人。") }
                 try await Task.sleep(for: .milliseconds(220))
             }
         }
@@ -425,10 +428,11 @@ final class MapRouteExecutor {
             case "q", "burst", "爆发": try await game.key(controller?.key(.north) ?? kVK_ANSI_Q, hold)
             case "jump", "j", "跳跃": try await game.key(jumpKey, hold)
             case "dash", "冲刺": try await game.key(dashKey, hold)
-            case "w": try await game.key(kVK_ANSI_W, hold)
-            case "a": try await game.key(kVK_ANSI_A, hold)
-            case "s": try await game.key(kVK_ANSI_S, hold)
-            case "d": try await game.key(kVK_ANSI_D, hold)
+            case "keypress(f)": try await collect(limit: 1)
+            case "w": try await game.key(controller?.key(.stickUp) ?? kVK_ANSI_W, hold)
+            case "a": try await game.key(controller?.key(.stickLeft) ?? kVK_ANSI_A, hold)
+            case "s": try await game.key(controller?.key(.stickDown) ?? kVK_ANSI_S, hold)
+            case "d": try await game.key(controller?.key(.stickRight) ?? kVK_ANSI_D, hold)
             case "wait", "after", "等待": try await Task.sleep(for: .seconds(command.seconds ?? 1))
             default: break
             }

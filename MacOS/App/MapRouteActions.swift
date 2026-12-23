@@ -37,7 +37,8 @@ enum MapRouteActions {
             if point.type == "teleport", !["", "force_tp", "log_output"].contains(point.action) {
                 throw MapRouteError("\(prefix)的传送动作与点位类型不匹配。")
             }
-            try controller?.validate(point, prefix: prefix)
+            let previous = index > 0 ? route.points[index - 1] : nil
+            try controller?.validate(point, previous: previous, options: options, prefix: prefix)
             if point.action == "set_time" { _ = try MapGameActions.parseClock(point.actionParameters) }
             if controller == nil && (point.action == "combat_script" || point.action == "fight") {
                 let script = point.action == "fight" && point.actionParameters.isEmpty ? options.fightStrategy : point.actionParameters

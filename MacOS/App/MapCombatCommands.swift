@@ -12,7 +12,18 @@ enum MapCombatCommands {
         var attackCount: Int { 1 + Int(((seconds ?? 0) * 1000).rounded()) / 200 }
     }
 
-    static func parse(_ script: String) throws -> [Command] {
+    /// 只翻译明确定义的键位。成对按下、等待、松开合并为一次有时限的按压。
+    private static func mapControllerKeys(_ text: String) -> String {
+        let paired = #"(?i)\bkeydown\(\s*(?:vk_)?([wasdeq])\s*\)\s*,\s*wait\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)\s*,\s*keyup\(\s*(?:vk_)?\1\s*\)"#
+        return text.replacingOccurrences(of: paired, with: "$1($2)", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\bkeypress\(\s*(?:vk_)?([wasdeq])\s*\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\bkeypress\(\s*(?:vk_)?space\s*\)"#, with: "jump", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\bkeypress\(\s*(?:vk_)?(?:lshift|shift)\s*\)"#, with: "dash", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\bkeypress\(\s*(?:vk_)?f\s*\)"#, with: "keypress(f)", options: .regularExpression)
+    }
+
+    /// 解析后只允许语义动作，未知键位或未配对的按键一律拒绝。
+    static func parse(_ script: String, controller: Bool = false) throws -> [Command] {
         let separators = CharacterSet.newlines.union(CharacterSet(charactersIn: ";；"))
         let normalized = script.replacingOccurrences(of: "（", with: "(")
             .replacingOccurrences(of: "）", with: ")")
@@ -27,8 +38,13 @@ enum MapCombatCommands {
             let slot = parts.first.flatMap { Int($0) }.flatMap { (1...4).contains($0) ? $0 : nil }
             let hasPrefix = parts.count == 2 && (slot != nil || parts[0] == "当前角色")
             let operations = hasPrefix ? String(parts[1]) : trimmed
-            for operation in operations.split(separator: ",") {
+            let mapped = controller ? mapControllerKeys(operations) : operations
+            for operation in mapped.split(separator: ",") {
                 let methodText = String(operation)
+                if controller && methodText.trimmingCharacters(in: .whitespaces) == "keypress(f)" {
+                    result.append(Command(slot: slot, name: "keypress(f)", seconds: nil))
+                    continue
+                }
                 guard let match = regex.firstMatch(in: methodText, range: NSRange(methodText.startIndex..., in: methodText)),
                       let method = Range(match.range(at: 1), in: methodText) else {
                     throw MapRouteError("macOS 暂无法执行战斗指令「\(trimmed)」。")

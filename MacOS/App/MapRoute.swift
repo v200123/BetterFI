@@ -41,7 +41,11 @@ struct MapRoute: Sendable {
     }
 
     var matchingMethod: String {
-        get { info["map_match_method"]?.string ?? "TemplateMatch" }
+        get {
+            // 仓库内部分旧路线用空字符串表示默认匹配方式。
+            let value = info["map_match_method"]?.string ?? ""
+            return value.isEmpty ? "TemplateMatch" : value
+        }
         set { info["map_match_method"] = .string(newValue) }
     }
 

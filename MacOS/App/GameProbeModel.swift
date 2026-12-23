@@ -2024,6 +2024,7 @@ final class GameProbeModel {
         }
         let options = maps.options
         run(allowWhilePicking: true) { app in
+            self.maps.executionMessage = "正在准备「\(group.name)」，请保持原神在前台。"
             // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
             let started = ContinuousClock.now
             var completed = 0
@@ -2034,6 +2035,7 @@ final class GameProbeModel {
                 if self.notifications.settings.summary {
                     message += "，已完成 \(completed) 次，耗时 \(started.duration(to: .now).components.seconds) 秒"
                 }
+                if !finished { self.maps.executionMessage = message + " · " + (self.maps.executionMessage ?? "") }
                 self.notifications.post("group.end", message, success: finished)
             }
             let game = try await self.prepareMapGame(app)
@@ -2044,16 +2046,22 @@ final class GameProbeModel {
                     : try MapRouteLibrary.resolve(entry.file, under: MapRouteLibrary.routes)
                 for iteration in 1...min(max(entry.repeats, 1), 99) {
                     self.status = "\(group.name) · \(url.lastPathComponent) · 第 \(iteration) 次"
-                    switch entry.kind {
-                    case .route:
-                        try await self.executeRoute(MapRouteLibrary.read(url), options: options, game: game)
-                    case .script:
-                        try await self.executeMapScript(url, options: options, game: game)
+                    do {
+                        switch entry.kind {
+                        case .route:
+                            try await self.executeRoute(MapRouteLibrary.read(url), options: options, game: game)
+                        case .script:
+                            try await self.executeMapScript(url, options: options, game: game)
+                        }
+                    } catch {
+                        self.maps.executionMessage = error is CancellationError ? "已取消" : error.localizedDescription
+                        throw error
                     }
                     completed += 1
                 }
             }
             finished = true
+            self.maps.executionMessage = "配置组「\(group.name)」已完成。 " + (self.maps.executionMessage ?? "")
             self.status = "配置组「\(group.name)」已完成。"
         }
     }
@@ -2153,6 +2161,18 @@ final class GameProbeModel {
         return try await MapGameSession(app: app, windowID: windowID)
     }
 
+    /// 仓库导入前复用执行器的本机配置检查，不启动游戏任务。
+    func validateControllerRoute(_ route: MapRoute, options: MapRouteOptions) throws {
+        guard let controller = try routeController(for: route, options: options) else {
+            throw MapRouteError("请先在地图追踪运行设置中开启手柄跑图。")
+        }
+        guard MapRouteScene(rawValue: route.mapName) != nil else { throw MapRouteError("未适配地图「\(route.mapName)」。") }
+        guard ["TemplateMatch", "SIFT"].contains(route.matchingMethod) else {
+            throw MapRouteError("未适配匹配方式「\(route.matchingMethod)」。")
+        }
+        try MapRouteActions.validate(route, options: options, controller: controller)
+    }
+
     /// 直接运行、调度器和 JS 路线均需检查本机手柄偏好。
     private func routeController(for route: MapRoute, options: MapRouteOptions) throws -> MapRouteController? {
         let needsPickup = route.autoPickEnabled(options.autoPick) || route.points.contains { $0.action == "pick_around" }
@@ -2170,6 +2190,7 @@ final class GameProbeModel {
         }
         if try maps.coolingDown(route, options: options) {
             status = "已跳过冷却中的路线「\(route.name)」。"
+            maps.executionMessage = status
             return
         }
         let controller = try routeController(for: route, options: options)

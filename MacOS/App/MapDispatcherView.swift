@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct MapDispatcherView: View {
     let model: GameProbeModel
     @State private var groupID: UUID?
+    /// 仓库仅在用户打开后加载索引。
+    @State private var showsRepository = false
 
     var body: some View {
         @Bindable var maps = model.maps
@@ -15,6 +17,7 @@ struct MapDispatcherView: View {
                     if maps.groups.isEmpty { Text("尚无配置组").tag(nil as UUID?) }
                     ForEach(maps.groups) { group in Text(group.name).tag(Optional(group.id)) }
                 }
+                Button("脚本仓库", systemImage: "square.and.arrow.down") { showsRepository = true }
                 Button("新建组", systemImage: "plus", action: addGroup)
                 if let groupID, let index = maps.groups.firstIndex(where: { $0.id == groupID }) {
                     Button("复制组", systemImage: "plus.square.on.square") { duplicate(index) }
@@ -22,12 +25,21 @@ struct MapDispatcherView: View {
                 }
             }
             .disabled(!model.canStartMapTask)
+            if let message = maps.executionMessage {
+                Text(message).font(.callout).lineLimit(3).textSelection(.enabled)
+            }
             if let groupID, let index = maps.groups.firstIndex(where: { $0.id == groupID }) {
                 MapDispatcherGroupEditor(group: $maps.groups[index], model: model)
                     .id(groupID)
             } else {
                 ContentUnavailableView("尚无路线配置组", systemImage: "rectangle.3.group",
                                        description: Text("新建配置组后，可以把路线 JSON 和调用路线的 JS 脚本放在同一组运行。"))
+            }
+        }
+        .sheet(isPresented: $showsRepository) {
+            MapRouteRepositoryView(model: model) { group in
+                maps.groups.append(group)
+                groupID = group.id
             }
         }
         .onAppear { if groupID == nil { groupID = maps.groups.first?.id } }
