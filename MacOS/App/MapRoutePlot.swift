@@ -6,6 +6,12 @@ struct MapRoutePlot: View {
     let workspace: MapWorkspace
     @State private var zoom: Double = 1
     @State private var showsWholeMap = false
+    /// 仅保存图层的显示偏好，不修改路线文件。
+    @AppStorage("mapRoute.showStatuesOfTheSeven") private var showsStatues = true
+    /// 当前场景中有地图坐标的七天神像。
+    @State private var statues: [MapTeleportCatalog.Destination] = []
+    /// 鼠标附近的神像说明，不拦截路线点的点击与拖动。
+    @State private var statueHint: String?
     /// 按屏幕物理像素请求局部图，避免 Retina 屏幕损失一半清晰度。
     @Environment(\.displayScale) private var displayScale
     /// 本视图独占地图索引和后台解码队列。
@@ -25,6 +31,10 @@ struct MapRoutePlot: View {
                 Toggle("全图", isOn: $showsWholeMap)
                     .toggleStyle(.checkbox)
                     .disabled(backdrop == nil)
+                Toggle("七天神像", isOn: $showsStatues)
+                    .toggleStyle(.checkbox)
+                    .disabled(statues.isEmpty)
+                    .help(statues.isEmpty ? "当前地图没有七天神像数据" : "显示本地记录的 \(statues.count) 座七天神像，悬停查看地区")
                 if panCenter != nil {
                     Button("回到中心") { panCenter = nil }
                 }
@@ -39,6 +49,8 @@ struct MapRoutePlot: View {
                         MapRouteAtlas.Viewport(scene: $0, bounds: space.bounds, density: space.scale * displayScale)
                     }
                 }
+                let markers = MapStatueOverlay(statues: showsStatues ? statues : [], size: proxy.size,
+                                                scale: space.scale, project: space.imagePosition)
                 Canvas { context, _ in
                     // 底图和局部图使用与路线点相同的投影，切换分辨率时不改变坐标。
                     for tile in [backdrop, detail].compactMap({ $0 }) {
@@ -47,6 +59,8 @@ struct MapRoutePlot: View {
                         context.draw(Image(decorative: tile.image, scale: 1).interpolation(.high),
                                      in: CGRect(origin: origin, size: size))
                     }
+                    // 路线编号与当前位置始终位于神像上方。
+                    markers.draw(in: &context)
                     var path = Path()
                     for (index, point) in workspace.route.points.enumerated() {
                         let location = space.imagePosition(x: point.x, y: point.y)
@@ -70,6 +84,23 @@ struct MapRoutePlot: View {
                         context.stroke(Path(ellipseIn: dotRect), with: .color(.white), lineWidth: 1)
                     }
                 }
+                .overlay(alignment: .bottomLeading) {
+                    if showsStatues, let statueHint {
+                        Text(statueHint)
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .padding(8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point): statueHint = markers.hint(at: point)
+                    case .ended: statueHint = nil
+                    }
+                }
+                .onChange(of: viewport) { _, _ in statueHint = nil }
                 .task(id: viewport) {
                     guard let viewport else { return }
                     // 滚动、连续缩放和拖动时合并请求，取消的旧视口不能覆盖新图。
@@ -99,18 +130,26 @@ struct MapRoutePlot: View {
             .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
+        .onChange(of: showsStatues) { _, _ in statueHint = nil }
         .onChange(of: showsWholeMap) { _, _ in
             zoom = 1
             panCenter = nil
         }
         .onChange(of: workspace.selectedPoint) { _, _ in panCenter = nil }
         .task(id: workspace.route.mapName) {
+            statues = []
+            statueHint = nil
             backdrop = nil
             detail = nil
             panCenter = nil
             zoom = 1
             showsWholeMap = false
             guard let scene = MapRouteScene(rawValue: workspace.route.mapName) else { return }
+            let destinations = await Task.detached {
+                (try? MapTeleportCatalog.load().statuesOfTheSeven(on: scene)) ?? []
+            }.value
+            guard !Task.isCancelled else { return }
+            statues = destinations
             let overview = await atlas.overview(scene)
             guard !Task.isCancelled else { return }
             backdrop = overview

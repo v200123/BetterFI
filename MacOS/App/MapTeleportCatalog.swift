@@ -14,6 +14,8 @@ struct MapTeleportCatalog: Decodable {
         let type: String
         let position: [Double]
         let tranPosition: [Double]?
+        /// 原始地名从大区域到子区域排列，旧版清单可能缺失。
+        var areas: [String]? = nil
 
         var x: Double { position[2] }
         var y: Double { position[0] }
@@ -26,6 +28,15 @@ struct MapTeleportCatalog: Decodable {
             throw MapRouteError("找不到传送点数据。")
         }
         return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+
+    /// 神像图标使用地图标记坐标。新月神像也属于 Goddess，按名称单独区分。
+    func statuesOfTheSeven(on scene: MapRouteScene) -> [Destination] {
+        guard let map = data.first(where: { $0.mapName == scene.rawValue }) else { return [] }
+        return map.points.filter {
+            $0.type == "Goddess" && $0.name.hasPrefix("七天神像") &&
+            $0.position.count >= 3 && $0.x.isFinite && $0.y.isFinite
+        }
     }
 
     func nearest(to point: MapRoutePoint, on scene: MapRouteScene, type: String? = nil) -> (Scene, Destination)? {
