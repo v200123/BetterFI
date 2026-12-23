@@ -5,6 +5,15 @@ project_dir=${0:A:h}
 mkdir -p "$project_dir/bin"
 resources="$project_dir/bin/Build.noindex/BetterFI.app/Contents/Resources"
 
+# 使用临时目录模拟废纸篓，不接触用户路线和配置组。
+if [[ -z "${1:-}" || "${1:-}" == "--map-deletion" ]]; then
+    xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+        "$project_dir"/App/{BetterFIPaths,MapDispatchGroup,MapRouteDeletion,MapRouteLibrary,MapRoute,MapRoutePoint,MapRouteValue,MapRouteScene,MapRouteError}.swift \
+        "$project_dir/Tests/MapRouteDeletionChecks.swift" -o "$project_dir/bin/MapRouteDeletionChecks"
+    "$project_dir/bin/MapRouteDeletionChecks"
+    if [[ "${1:-}" == "--map-deletion" ]]; then exit 0; fi
+fi
+
 # 校验本地仓库缓存及请求次数，不下载官方文件。
 if [[ -z "${1:-}" || "${1:-}" == "--map-repository" ]]; then
     xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \

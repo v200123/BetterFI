@@ -115,6 +115,32 @@ final class MapWorkspace {
     func saveOptions() throws { try Self.write(options, file: "MapRouteOptions.json") }
     func saveGroups() throws { try Self.write(groups, file: "MapDispatchGroups.json") }
 
+    /// 删除前核对磁盘配置，避免覆盖外部修改或误将读取失败的配置视为空组。
+    private func checkSavedGroups() throws {
+        let url = MapRouteLibrary.root.appending(path: "MapDispatchGroups.json")
+        if !FileManager.default.fileExists(atPath: url.path), groups.isEmpty { return }
+        guard Self.load([MapDispatchGroup].self, file: "MapDispatchGroups.json") == groups else {
+            throw MapRouteError("调度器配置未保存、已被修改或无法读取，请先核对配置组再删除。")
+        }
+    }
+
+    /// 为单条和批量删除提供统一的引用检查。
+    func prepareDeletion(_ files: [URL]) throws -> MapRouteDeletion {
+        try checkSavedGroups()
+        return try MapRouteDeletion(files: files, groups: groups)
+    }
+
+    /// 只有成功写盘后才发布新配置。保留打开的编辑草稿，解除已移走的文件关联。
+    func deleteRoutes(_ plan: MapRouteDeletion, includingReferenced: Bool) throws -> [URL] {
+        try checkSavedGroups()
+        let deleted = try plan.apply(groups: groups, includingReferenced: includingReferenced) { updated in
+            try Self.write(updated, file: "MapDispatchGroups.json")
+            groups = updated
+        }
+        if let editingFile, deleted.contains(editingFile) { self.editingFile = nil }
+        return deleted
+    }
+
     private static func load<Value: Decodable>(_ type: Value.Type, file: String) -> Value? {
         try? JSONDecoder().decode(type, from: Data(contentsOf: MapRouteLibrary.root.appending(path: file)))
     }

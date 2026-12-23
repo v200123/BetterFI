@@ -5,6 +5,8 @@ extension XamlControl {
         let source = XamlElement.binding(options["ItemsSource"])
         if source == "ScriptGroups" {
             ScriptGroupSidebarList(session: session, theme: theme)
+        } else if source == "TreeList", page == "MapPathingPage" {
+            MapRouteFileList(session: session, theme: theme)
         } else {
             standardList(source)
         }
@@ -49,33 +51,6 @@ extension XamlControl {
                                 .frame(width: 80, alignment: .leading)
                         }
                     }
-                }
-            }
-        case "TreeList" where page == "MapPathingPage":
-            // 直接从仓库开始导航时，无需再打开编辑器才能切换目标或停止。
-            MapNavigationControls(model: session.model)
-            if let message = session.model.maps.executionMessage {
-                Text(message)
-                    .font(fluentFont(13))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
-            ForEach(session.routeFiles, id: \.self) { file in
-                collectionRow(selected: session.selectedRouteFile == file, action: {
-                    session.selectedRouteFile = file
-                    session.openRoute(file)
-                }) {
-                    HStack(spacing: 8) {
-                        FluentIcon(symbol: "Document24", size: 16)
-                        Text(file.deletingPathExtension().lastPathComponent)
-                            .lineLimit(1)
-                    }
-                }
-                .contextMenu {
-                    Button("执行任务") { session.runRoute(file) }
-                        .disabled(!session.model.canStartMapTask)
-                    Button("刷新", action: session.refreshRoutes)
                 }
             }
         case "Runs":

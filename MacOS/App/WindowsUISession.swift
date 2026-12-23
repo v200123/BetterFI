@@ -457,15 +457,19 @@ final class WindowsUISession {
     }
 
     func refreshRoutes() {
+        defer {
+            if let selectedRouteFile, !routeFiles.contains(selectedRouteFile) { self.selectedRouteFile = nil }
+        }
         guard let files = FileManager.default.enumerator(at: MapRouteLibrary.routes,
-                                                        includingPropertiesForKeys: [.isRegularFileKey],
+                                                        includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
                                                         options: [.skipsHiddenFiles]) else {
             routeFiles = []
             return
         }
         routeFiles = files.compactMap { $0 as? URL }.filter {
-            $0.pathExtension.lowercased() == "json" &&
-                (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            guard $0.pathExtension.lowercased() == "json",
+                  let values = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true
         }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
