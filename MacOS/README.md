@@ -269,12 +269,13 @@ wait(0.3)
 
 ### 运行日志
 
-打开「设置 → 运行日志」查看本次启动后的任务消息。列表按时间倒序排列，最多保留 500 条。可以搜索时间、来源和正文，例如「一条龙」「键盘和鼠标」或「自动战斗」。选择「常规设置」回到原有设置页。
+打开「设置 → 运行日志」，左上角选择要查看的日期，右上角设置保留天数。默认保留包括今天在内的 7 个本地自然日，也可以选择 1、3、14 或 30 天。每天没有条数上限，同一来源连续重复的状态合并显示。选择「常规设置」可以回到原有设置页。
 
-- 「暂停刷新」固定正在查看的内容，任务和记录照常进行。「继续刷新」会显示最新消息。
-- 右键一行可以复制该条日志。「复制结果」按显示顺序复制全部匹配项。日志可能包含脚本输出和本机文件名，分享前请检查内容。
-- 清空会删除本页全部记录，包括筛选掉的条目。关闭遮罩、停止截图器或切换页面都不会清空记录，退出 BetterFI 后清空。
-- 查看日志无需开启本机外部访问服务。日志页仅显示任务消息，系统统一日志里的逐帧调试信息仍用 macOS「控制台」查看。
+- 最新消息排在前面，每页显示 200 条。搜索时间、来源或正文会查询所选日期的全部日志，例如「一条龙」「键盘和鼠标」或「自动战斗」。
+- 「暂停刷新」和翻页会固定正在查看的记录，任务和写入照常进行。「继续刷新」返回今天的第一页。未暂停时，今天的列表会在午夜切换到新日期。
+- 右键一行可以复制该条日志。「复制结果」按显示顺序复制当天所有匹配的消息，包括其他页。日志可能含有脚本输出和本机文件名，分享前请检查内容。
+- 清空只删除选中日期的全部记录，包括搜索结果以外的条目。缩短保留期并确认后会清理更早的日期。应用启动和跨日时也会清理过期记录。
+- 记录保存在本机应用数据目录的 `RuntimeLogs/messages.sqlite3`，重启后仍可查看。旧版仅在内存中保留的记录不会补录。查看日志无需开启外部访问服务，遮罩和外部服务各自的日志数量保持原样。系统逐帧调试信息仍用 macOS「控制台」查看。
 
 ### 启用遮罩窗口
 
@@ -626,13 +627,13 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
 
 ## 运行日志离线检查
 
-使用已打包的设置导航和临时数据，检查消息处理、筛选、暂停、复制文本、容量与深浅色布局。检查过程不读取游戏窗口或系统剪贴板。
+使用已打包的设置导航、临时数据库和隔离偏好，检查跨日归档、重启读取、保留期清理、逐日删除、跨页检索、暂停、复制文本与深浅色布局。检查过程不读取游戏窗口或系统剪贴板。
 
 ~~~zsh
 test_dir=$(mktemp -d)
 ln -s "$PWD/MacOS/bin/Build.noindex/BetterFI.app/Contents/Resources/WindowsUI" "$test_dir/WindowsUI"
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
-  MacOS/App/{RuntimeLog,RuntimeLogSettings,XamlElement,FluentButtonStyle,FluentCardBackground,FluentTheme,FluentFieldStyle,FluentElevationBorder,FluentScrollView,FluentScroller,FluentTabBar}.swift \
+  MacOS/App/{BetterFIPaths,RuntimeLogStore,RuntimeLog,RuntimeLogSettings,XamlElement,FluentButtonStyle,FluentCardBackground,FluentTheme,FluentFieldStyle,FluentElevationBorder,FluentScrollView,FluentScroller,FluentTabBar}.swift \
   MacOS/Tests/RuntimeLogChecks.swift -o "$test_dir/RuntimeLogChecks"
 "$test_dir/RuntimeLogChecks"
 ~~~

@@ -16,6 +16,13 @@ final class BetterFIApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     }
 
     weak var mainWindow: NSWindow?
+    /// 由应用模型持有，主窗口关闭后仍可在退出时完成日志写入。
+    weak var runtimeLog: RuntimeLog?
+
+    /// 在进程正常退出前排空已经提交的日志，避免丢失最后几条任务记录。
+    func applicationWillTerminate(_ notification: Notification) {
+        runtimeLog?.flush()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // 主窗口已关闭时，由 SwiftUI 按场景定义重新创建。

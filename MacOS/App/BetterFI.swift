@@ -30,11 +30,22 @@ struct BetterFI: App {
                 },
                 openMapMaskSettings: { openWindow(id: MapMaskSettingsView.sceneID) },
                 openSkillCooldownRules: { openWindow(id: SkillCooldownRuleWindow.sceneID) },
-                onAttachWindow: { appDelegate.mainWindow = $0 }
+                onAttachWindow: {
+                    appDelegate.mainWindow = $0
+                    appDelegate.runtimeLog = model.runtimeLog
+                }
             )
             // 从系统设置返回后只检查当前进程，不触发新的授权请求。
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 model.refreshPermissions()
+                model.runtimeLog.updateDay()
+            }
+            // 即使今天还没有新的任务消息，午夜后也应切换到新日期。
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                model.runtimeLog.updateDay()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+                model.runtimeLog.updateDay()
             }
             .onDisappear(perform: model.stopCapture)
         }
