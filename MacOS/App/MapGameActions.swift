@@ -103,6 +103,17 @@ final class MapGameActions {
         _ = try await wait(for: \.main, named: "换队后主界面")
     }
 
+    /// 换队拾取前必须识别原队伍，才能在拾取后恢复。
+    func currentPartyName() async throws -> String? {
+        try await game.key(kVK_ANSI_L)
+        let (image, selector) = try await wait(for: \.partyChoose, named: "队伍配置")
+        let region = CGRect(x: selector.x + 0.005, y: max(0, selector.y - 0.022), width: 0.14, height: 0.045)
+        let name = try await text.firstTeleportLabel(in: image, regions: [region])?.text
+        try await game.key(kVK_Escape)
+        _ = try await wait(for: \.main, named: "队伍配置返回后的主界面")
+        return name?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 用原版低血量像素位置或复苏按钮确认需要恢复。
     func needsHealing(allowReviveClick: Bool) async throws -> Bool {
         let frame = try await game.capture()

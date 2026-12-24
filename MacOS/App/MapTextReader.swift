@@ -52,6 +52,21 @@ actor MapTextReader {
         return nil
     }
 
+    /// 只读取指定槽位的文字，将候选交给角色表做精确匹配。
+    func avatarNames(in image: CGImage, region: CGRect) throws -> [String] {
+        try Task.checkCancellation()
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let pixels = region.applying(.init(scaleX: bounds.width, y: bounds.height)).integral.intersection(bounds)
+        guard !pixels.isEmpty, let row = image.cropping(to: pixels) else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: row, orientation: .up).perform([request])
+        return (request.results ?? []).flatMap { $0.topCandidates(2) }
+            .filter { $0.confidence >= 0.45 }.sorted { $0.confidence > $1.confidence }.map(\.string)
+    }
+
     private static func normalize(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
             .filter { $0.isLetter || $0.isNumber }

@@ -63,7 +63,7 @@ struct MapRouteController {
     /// 右扳机仅在系统提供键盘映射时可用。
     func skillKey() throws -> Int {
         guard let code = layout.rightTriggerCode else {
-            throw MapRouteError("手柄路线的元素战技需要在系统和 BetterFI 同时选择「仅键盘」。")
+            throw MapRouteError("手柄元素战技需要在系统和 BetterFI 同时选择「仅键盘」。")
         }
         return code
     }

@@ -9,7 +9,7 @@ using OpenCvSharp;
 namespace BetterFI.Mac.Recognition;
 
 /// <summary>为 macOS 路线执行提供小地图定位、镜头朝向、大地图范围和传送界面识别。</summary>
-internal sealed class MapRecognitionStream : IDisposable
+internal sealed partial class MapRecognitionStream : IDisposable
 {
     private readonly string _root;
     private readonly string _uiDirectory;
@@ -79,6 +79,8 @@ internal sealed class MapRecognitionStream : IDisposable
         // 同一进程复用一块接收缓冲，避免每帧在大对象堆重新分配 JPEG 数组。
         var buffer = Array.Empty<byte>();
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        // 战斗历史仅保存在这条管道内，切换任务后不共享条件计时。
+        CombatConditionSession? combatConditions = null;
         while (input.ReadByte() is var command && command >= 0)
         {
             input.ReadExactly(header);
@@ -96,6 +98,14 @@ internal sealed class MapRecognitionStream : IDisposable
                 buffer = new byte[Math.Min(16_000_000, Math.Max(length, buffer.Length * 2))];
             var bytes = buffer.AsSpan(0, length);
             input.ReadExactly(bytes);
+            // 条件查询仅传递 JSON 状态，无需解码截图。
+            if (command == 21)
+            {
+                combatConditions ??= new CombatConditionSession();
+                Console.WriteLine(JsonSerializer.Serialize(combatConditions.Choose(bytes)));
+                Console.Out.Flush();
+                continue;
+            }
             worker._economyMask = command is 18 or 19;
             // 低负载模式仅在识别到大地图后才请求整帧。其他命令保留原来的图像格式。
             using var image = command == 19 ? DecodeMaskStrips(bytes) : Cv2.ImDecode(bytes, ImreadModes.Color);
@@ -108,7 +118,7 @@ internal sealed class MapRecognitionStream : IDisposable
                 2 => worker.FindUi(image),
                 3 => worker.Locate(image, reset: true),
                 4 => worker.FindActionUi(image),
-                5 => worker.FindCombatTarget(image),
+                5 => FindCombatTarget(image, Math.Min(image.Width / 1920d, 1d), out _),
                 6 => worker.FindFishingUi(image),
                 7 => worker.FindFish(image),
                 8 => worker.ReadHeading(image),
@@ -121,6 +131,14 @@ internal sealed class MapRecognitionStream : IDisposable
                 14 => worker.SkillCooldown.ReadNumber(image),
                 16 => worker.FindMapMask(image, showMiniMap: true, locatePoints: false),
                 17 => GuideMapMatcher.Match(image),
+                // 5 保留路线点的单坐标返回，独立战斗使用单独的完整状态帧。
+                20 => worker.InspectCombat(image),
+                22 => worker.InspectCombatSkills(image),
+                23 => worker.SkillCooldown.Inspect(image, identifyTeam: false, allowPartialParty: true),
+                24 => worker.SkillCooldown.Inspect(image, identifyTeam: true, allowPartialParty: true),
+                25 => worker.FindCombatWorld(image),
+                26 => FindCombatDamage(image),
+                27 => InspectSandroneOverheat(image),
                 _ => throw new ArgumentException("未知地图识别命令。")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, options));
@@ -737,10 +755,12 @@ internal sealed class MapRecognitionStream : IDisposable
     }
 
     /// <summary>在原版血条搜索区域提取连续的红色色带。</summary>
-    private object? FindCombatTarget(Mat frame)
+    private static UiPoint? FindCombatTarget(Mat frame, double s, out UiRegion? bounds)
     {
-        var s = Math.Min(frame.Width / 1920d, 1d);
+        bounds = null;
         var rect = new Rect((int)(200 * s), 0, (int)(1300 * s), Math.Min((int)(900 * s), frame.Height));
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return null;
         using var crop = new Mat(frame, rect);
         using var mask = new Mat();
         Cv2.InRange(crop, new Scalar(78, 78, 237), new Scalar(105, 105, 255), mask);
@@ -763,6 +783,8 @@ internal sealed class MapRecognitionStream : IDisposable
             if (Math.Abs(point.X - 0.5) < distance)
             {
                 nearest = point;
+                bounds = new UiRegion((rect.X + stats.At<int>(i, 0)) / (double)frame.Width,
+                    stats.At<int>(i, 1) / (double)frame.Height, width / (double)frame.Width, height / (double)frame.Height);
                 distance = Math.Abs(point.X - 0.5);
             }
         }
@@ -1341,6 +1363,8 @@ internal sealed class MapRecognitionStream : IDisposable
         _bigFeatures?.Dispose();
         _templateMatcher?.Dispose();
         _skillCooldown?.Dispose();
+        _burstVision?.Dispose();
+        _combatWorld?.Dispose();
         _preprocessor.Dispose();
         _fish?.Dispose();
         foreach (var template in _uiTemplates.Values)

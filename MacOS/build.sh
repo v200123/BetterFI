@@ -66,7 +66,7 @@ mkdir -p "$contents/Resources/Teleport"
 cp "$repo_dir/BetterGenshinImpact/GameTask/QuickTeleport/Assets/1920x1080/"*.png "$contents/Resources/Teleport/"
 element_templates="$repo_dir/BetterGenshinImpact/GameTask/Common/Element/Assets/1920x1080"
 wood_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoWood/Assets/1920x1080"
-cp "$element_templates/"{paimon_menu,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm,party_btn_choose_view,party_btn_delete}.png "$contents/Resources/Teleport/"
+cp "$element_templates/"{paimon_menu,in_domain,page_close_white,btn_back_teyvat,wonderland_close,btn_black_confirm,party_btn_choose_view,party_btn_delete}.png "$contents/Resources/Teleport/"
 cp "$wood_templates/"{menu_bag,exit_welcome,confirm}.png "$contents/Resources/Teleport/"
 fish_templates="$repo_dir/BetterGenshinImpact/GameTask/AutoFishing/Assets/1920x1080"
 cp "$fish_templates/"{switch_bait,wait_bite,lift_rod,exit_fishing}.png "$contents/Resources/Teleport/"
@@ -76,6 +76,11 @@ fight_assets="$ui_source/GameTask/AutoFight/Assets"
 mkdir -p "$skill_assets"
 cp "$element_templates/"{paimon_menu,in_domain,index_1,index_2,index_3,index_4,current_avatar_threshold}.png "$skill_assets/"
 cp "$fight_assets/1920x1080/"{p,1p}.png "$fight_assets/combat_avatar.json" "$skill_assets/"
+# 独立战斗的识图模板和随包策略，用户策略继续保存在应用数据目录。
+cp "$fight_assets/1920x1080/"{experience_57,experience_58,experience_60}.png "$contents/Resources/Teleport/"
+cp "$fight_assets/1920x1080/confirm.png" "$contents/Resources/Teleport/fight_confirm.png"
+cp -R "$ui_source/User/AutoFight" "$contents/Resources/CombatStrategies"
+zsh "$project_dir/check-auto-fight.sh"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --skill-cooldown-self-test "$skill_assets"
 # 离线验证采集、挖矿、冷却提示、赶路与联动窗口布局。
 xcrun swiftc -parse-as-library -swift-version 6 \
@@ -173,6 +178,7 @@ for key in F E G; do
     "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --self-test "$contents/Resources/$key.png"
 done
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-self-test "$contents/Resources/Recognition/MapAssets"
+"$contents/Resources/Recognition/BetterFI.Mac.Recognition" --combat-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --quick-teleport-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 "$contents/Resources/Recognition/BetterFI.Mac.Recognition" --map-mask-self-test "$contents/Resources/Recognition/MapAssets" "$contents/Resources/Teleport"
 for list in black white fuzzy_white; do

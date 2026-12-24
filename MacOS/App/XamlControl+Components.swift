@@ -172,7 +172,7 @@ extension XamlControl {
             redeemEnabled: Binding(get: {
                 model.controllerMode.redeemPreferred(preference: model.redemption.controller, story: model.storySettings.enabled(.controllerInput))
             }, set: { model.redemption.controller = $0 }),
-            locked: model.tcgRunning || model.redemption.running
+            locked: model.tcgRunning || model.redemption.running || model.autoFightRunning
         )
     }
 
@@ -231,6 +231,16 @@ extension XamlControl {
             return (presentation.raw(options[prefix + "Content"]), options[prefix + "Icon"], false,
                     session.action(path, page: page), nil)
         case "SoloTaskButton":
+            if XamlElement.binding(options["State"]) == "SoloTaskStates[auto_fight]" {
+                let model = session.model
+                if model.autoFightRunning {
+                    return ("停止", "{ui:SymbolIcon Dismiss24}", false, model.toggleAutoFight, nil)
+                }
+                if let reason = model.soloTaskStartBlockReason {
+                    return ("启动", "{ui:SymbolIcon Play24}", false, nil, reason)
+                }
+                return ("启动", "{ui:SymbolIcon Play24}", false, model.toggleAutoFight, nil)
+            }
             if XamlElement.binding(options["State"]) == "SoloTaskStates[redeem_code]" {
                 if session.model.redemption.running {
                     return ("停止", "{ui:SymbolIcon Dismiss24}", false, { session.model.stopRedemption() }, nil)
@@ -299,14 +309,25 @@ extension XamlControl {
         let cooldownNumber = SkillCooldownSettings.NumberField(binding: binding)
         let cooldownColor = SkillCooldownSettings.ColorField(binding: binding)
         let eatInterval = AutoEatSettings.Interval(binding: binding)
+        let fightNumber = AutoFightConfiguration.Number(binding: binding)
         let canEdit = input != nil || numeric != nil || teleportDelay != nil
+            || fightNumber != nil || binding == "Config.AutoFightConfig.Timeout"
             || cooldownNumber != nil || cooldownColor != nil || eatInterval != nil || binding == "Config.TriggerInterval"
         let value = input ?? .constant(presentation.raw(options[key]) ?? "")
         let placeholder = presentation.raw(options["PlaceholderText"]) ?? ""
         let multiline = options["AcceptsReturn"] == "True" || node.name == "RichTextBox"
 
         Group {
-            if binding == "Config.TriggerInterval" {
+            if binding == "Config.AutoFightConfig.Timeout" {
+                @Bindable var fight = session.model.autoFightSettings
+                TextField("自动战斗超时（秒）", value: $fight.timeout, format: .number.grouping(.never))
+                    .modifier(FluentFieldStyle())
+            } else if let fightNumber {
+                @Bindable var fight = session.model.autoFightSettings
+                TextField(fightNumber.details.title, value: $fight[fightNumber], format: .number.grouping(.never))
+                    .multilineTextAlignment(.center)
+                    .modifier(FluentFieldStyle())
+            } else if binding == "Config.TriggerInterval" {
                 let interval = Binding(get: { session.model.triggerInterval }, set: { session.model.setTriggerInterval($0) })
                 TextField("触发器间隔（毫秒）", value: interval, format: .number.grouping(.never))
                     .modifier(FluentFieldStyle())
@@ -372,6 +393,20 @@ extension XamlControl {
         let label = selection ?? (list.indices.contains(index) ? presentation.text(list[index]) : "")
         if page == "MusicPage" {
             musicCombo(options, list: list)
+        } else if AutoFightConfiguration.Text(binding: selectedBinding) == .damageMode {
+            let settings = session.model.autoFightSettings
+            let values = [("颜色识别", "Color"), ("OCR识别", "Ocr"), ("禁用", "Disabled")]
+            FluentComboBox(title: "伤害数字识别模式", options: values.map(\.0),
+                           selection: values.first { $0.1 == settings[.damageMode] }?.0 ?? "颜色识别",
+                           style: buttonStyle(options)) { name in
+                if let value = values.first(where: { $0.0 == name }) { settings[.damageMode] = value.1 }
+            }
+        } else if AutoFightConfiguration.Text(binding: selectedBinding) == .guardian {
+            let settings = session.model.autoFightSettings
+            FluentComboBox(title: "盾奶位角色", options: ["关闭", "1", "2", "3", "4"],
+                           selection: settings[.guardian], placeholder: "关闭", style: buttonStyle(options)) {
+                settings[.guardian] = $0 == "关闭" ? "" : $0
+            }
         } else if let key = AutoStorySettings.Key(binding: selectedBinding),
                   let menu = storyMenu(key) {
             FluentComboBox(title: menu.title, options: menu.values, selection: session.model.storySettings[key],
@@ -492,12 +527,26 @@ extension XamlControl {
     }
 
     @ViewBuilder func slider(_ options: [String: String]) -> some View {
+        if let key = AutoFightConfiguration.Number(binding: XamlElement.binding(options["Value"])) {
+            @Bindable var settings = session.model.autoFightSettings
+            Slider(value: $settings[key], in: key.details.range, step: key == .speed ? 1 : 0.05) {
+                Text(key.details.title)
+            }
+            .labelsHidden()
+            .frame(minWidth: 104, idealWidth: 140, maxWidth: 240)
+        } else {
+            displaySlider(options)
+        }
+    }
+
+    /// 保留未接入操作的原版播放条和滑块外观。
+    private func displaySlider(_ options: [String: String]) -> some View {
         let min = resources.number(options["Minimum"]) ?? 0
         let max = resources.number(options["Maximum"]) ?? 100
         let resolved = Double(presentation.raw(options["Value"]) ?? "") ?? Double(min)
         let fraction = max > min ? ((CGFloat(resolved) - min) / (max - min)).clamped(to: 0...1) : 0
         let isPlayback = XamlElement.markup(options["Style"])?.value == "PlaybackSliderStyle"
-        FluentSlider(fraction: fraction, playback: isPlayback, theme: theme, value: resolved)
+        return FluentSlider(fraction: fraction, playback: isPlayback, theme: theme, value: resolved)
             .frame(minWidth: isPlayback ? 70 : 104, idealWidth: isPlayback ? nil : 140,
                    maxWidth: isPlayback ? .infinity : 240,
                    minHeight: isPlayback ? 26 : 21, maxHeight: isPlayback ? 26 : 21)

@@ -3,6 +3,7 @@ using BetterFI.Mac.Recognition;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using Microsoft.ML.OnnxRuntime;
 using OpenCvSharp;
 
 try
@@ -72,6 +73,13 @@ try
     if (args is ["--quick-teleport-self-test", var teleportMapAssets, var teleportUiAssets])
     {
         MapRecognitionStream.QuickTeleportSelfTest(teleportMapAssets, teleportUiAssets);
+        return 0;
+    }
+
+    // 独立战斗的画面与条件表达式检查只使用离线夹具。
+    if (args is ["--combat-self-test", var combatMapAssets, var combatUiAssets])
+    {
+        MapRecognitionStream.CombatSelfTest(combatMapAssets, combatUiAssets);
         return 0;
     }
 
@@ -300,6 +308,12 @@ catch (Exception exception)
 {
     Console.Error.WriteLine(exception.Message);
     return 1;
+}
+finally
+{
+    // 各模式先释放会话。退出前统一释放 ONNX 环境，避免原生图标与世界识别库析构顺序冲突。
+    if (OrtEnv.IsCreated)
+        OrtEnv.Instance().Dispose();
 }
 
 /// <summary>以 Windows 拾取任务的 1080P 搜索区域和默认阈值检查 F 键提示。</summary>

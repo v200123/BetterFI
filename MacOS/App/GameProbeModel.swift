@@ -59,6 +59,8 @@ final class GameProbeModel {
     let redemption = RedeemCodeSession()
     let storyAudio = AutoStoryAudio()
     let musicAlbumSettings = MusicAlbumSettings()
+    /// 独立自动战斗使用文件策略，配置与路线内联脚本分开保存。
+    let autoFightSettings = AutoFightSettings()
     let storyShortcuts = AutoStoryShortcuts()
     /// 按键宏与截图器、自动剧情开关相互独立。
     let keyMacros = KeyMacroStore()
@@ -195,6 +197,8 @@ final class GameProbeModel {
     private(set) var isAutoPicking = false
     /// 千音雅集占用当前任务槽时，页面可以直接停止演奏。
     private(set) var musicMode: MusicAlbumTask.Mode?
+    /// 包括等待前台和回收识别进程期间，防止用户重复启动。
+    private(set) var autoFightRunning = false
     /// 对局设置保存在本次应用会话中，切换页面或收起卡片后仍能停止同一场对局。
     var tcgStrategy = TcgDuelTask.scripts.first { $0.lastPathComponent == "10.迪卢克凯亚砂糖.txt" }
     /// 从等待游戏切入前台起，直到任务进程退出，七圣一直占用独立任务槽。
@@ -267,7 +271,10 @@ final class GameProbeModel {
     var canStartCapture: Bool { !captureStarted && operation == nil }
     var canStopTask: Bool { isBusy || maps.isRecording || hasRealtimeTriggers }
     /// 实时触发可以暂停，其他独立任务或路线录制会阻止演奏、七圣或自动进门。
-    var musicStartBlockReason: String? {
+    var musicStartBlockReason: String? { soloTaskStartBlockReason }
+
+    /// 独立任务共享互斥条件，实时触发会在任务运行期间自动暂停。
+    var soloTaskStartBlockReason: String? {
         if maps.isRecording { return "请先停止路线录制。" }
         if operation != nil { return "请等待当前任务结束。" }
         return nil
@@ -632,7 +639,7 @@ final class GameProbeModel {
 
     /// 预览和实际发键使用原有的同一项偏好，七圣运行期间保持开局映射。
     func setControllerLayout(_ layout: ControllerKeyboardLayout) {
-        guard !tcgRunning, !redemption.running, layout != controllerLayout else { return }
+        guard !tcgRunning, !redemption.running, !autoFightRunning, layout != controllerLayout else { return }
         UserDefaults.standard.set(layout.rawValue, forKey: ControllerKeyboardLayout.storageKey)
         controllerLayout = layout
         controllerRevision &+= 1
@@ -862,6 +869,63 @@ final class GameProbeModel {
     /// 物理松键立即结束按住循环，单次和切换模式不受影响。
     func releaseKeyMacro(code: UInt16, mouse: Bool) {
         if keyMacros.stopsOnRelease(code: code, mouse: mouse) { stopKeyMacro() }
+    }
+
+    /// 前台热键可以直接启动战斗，不要求实时任务或截图器正在运行。
+    var canUseAutoFightShortcut: Bool {
+        guard autoFightRunning || soloTaskStartBlockReason == nil,
+              captureConnection?.window.isGame != false, let app = gameApplication else { return false }
+        return PlayCoverGame.isForeground(app)
+    }
+
+    /// 每次启动固定策略、队伍和手柄布局，终止时由任务槽恢复实时触发。
+    func toggleAutoFight() {
+        if autoFightRunning {
+            operation?.cancel()
+            return
+        }
+        guard soloTaskStartBlockReason == nil else { return }
+        guard captureConnection?.window.isGame != false, let app = gameApplication,
+              PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
+            showToast("请先启动原神，使用截图器时请选择原神窗口。")
+            return
+        }
+
+        let reference = autoFightSettings.strategy
+        let automatic = CombatStrategyLibrary.isAutomatic(reference)
+        let controller = controllerMode.enabled ? MapRouteController(layout: controllerLayout, pickEnabled: controllerPickEnabled) : nil
+        var options = autoFightSettings.options
+        options.pickDuringCombat = autoPickEnabled && (controller?.pickEnabled ?? true)
+        dismissToast()
+        autoFightRunning = true
+        run(in: app, allowWhilePicking: true, onFinish: { self.autoFightRunning = false }) { app in
+            // 先检查文件与固定策略的按键支持，再把焦点交给原神。
+            self.status = "正在读取战斗策略…"
+            let strategies = try await Task.detached(priority: .userInitiated) {
+                try CombatStrategyLibrary.candidates(for: reference)
+            }.value
+            try Task.checkCancellation()
+            if !automatic { try controller?.validateCombat(strategies) }
+            let game = try await self.prepareMapGame(app)
+            if controller != nil { try game.requireControllerGame() }
+            let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
+            let task = AutoFightTask(game: game, worker: worker, status: { self.status = $0 }, pick: { image in
+                try await self.pickDuringTask(image, game: game, controller: controller)
+            }, controller: controller)
+            do {
+                do {
+                    try await task.run(strategies, autoMatch: automatic, options: options)
+                } catch {
+                    // 手柄模式没有菜单传送映射，无法复苏时交给玩家处理。
+                    guard controller == nil, !Task.isCancelled else { throw error }
+                    try await task.recoverWithoutWaypoint(from: error, scene: .teyvat)
+                }
+                await worker.close()
+            } catch {
+                await worker.close()
+                throw error
+            }
+        }
     }
 
     /// 单曲与专辑临时接管实时触发的窗口，演奏结束后恢复实时触发。
@@ -1598,6 +1662,7 @@ final class GameProbeModel {
         if tcgRunning { items.append("七圣召唤") }
         else if redemption.running { items.append("兑换码") }
         else if musicMode != nil { items.append("千音雅集") }
+        else if autoFightRunning { items.append("自动战斗") }
         else if let macro = keyMacros.active { items.append("按键宏 · \(macro.title)") }
         else if maps.isRecording { items.append("路线录制") }
         else if oneDragon.running { items.append("一条龙 · " + oneDragon.message) }
@@ -2297,23 +2362,7 @@ final class GameProbeModel {
                 self.status = $0
                 self.maps.executionMessage = $0
             } pick: { image in
-                try Task.checkCancellation()
-                self.frame = image
-                // 手柄跑图过程中关闭拾取，禁止回退到键鼠交互键。
-                if controller != nil && !self.controllerPickEnabled { return false }
-                if self.controllerPickEnabled {
-                    guard try await self.confirmedControllerPick(image, recapture: { try await game.capture() }) != nil else {
-                        return false
-                    }
-                    return try await game.pickWithController(layout: controller?.layout ?? self.controllerLayout)
-                }
-                let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
-                guard prompt.detected, !prompt.isTransitioning else { return false }
-                let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey,
-                                                           ocrEngine: .automatic)
-                guard !self.controllerPickEnabled else { return false }
-                if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
-                return decision.shouldPick
+                try await self.pickDuringTask(image, game: game, controller: controller)
             }
             do {
                 try await executor.run(route)
@@ -2337,6 +2386,27 @@ final class GameProbeModel {
             status = "路线「\(route.name)」已完成。"
             return
         }
+    }
+
+    /// 仅在画面确认拾取提示后交互。独立战斗与路线复用过滤和手柄二次确认。
+    private func pickDuringTask(_ image: CGImage, game: MapGameSession, controller: MapRouteController?) async throws -> Bool {
+        try Task.checkCancellation()
+        self.frame = image
+        // 手柄任务运行中关闭拾取后禁止回退到键鼠交互键。
+        if controller != nil && !self.controllerPickEnabled { return false }
+        if self.controllerPickEnabled {
+            guard try await self.confirmedControllerPick(image, recapture: { try await game.capture() }) != nil else {
+                return false
+            }
+            return try await game.pickWithController(layout: controller?.layout ?? self.controllerLayout)
+        }
+        let prompt = try await self.recognizer.detect(in: image, pickKey: self.autoPickKey)
+        guard prompt.detected, !prompt.isTransitioning else { return false }
+        let decision = try await self.evaluatePick(match: prompt, in: image, pickKey: self.autoPickKey,
+                                                   ocrEngine: .automatic)
+        guard !self.controllerPickEnabled else { return false }
+        if decision.shouldPick { try await game.key(kVK_ANSI_F, .milliseconds(10)) }
+        return decision.shouldPick
     }
 
     private func prepareInput(in app: NSRunningApplication) async throws {
@@ -2616,7 +2686,7 @@ final class GameProbeModel {
             } catch {
                 notifications.post(music == nil ? "task.error" : "album.error",
                                    music == nil ? "任务执行失败，请查看 BetterFI。" : "自动千音雅集演奏失败。", success: false)
-                if music != nil { showToast(error.localizedDescription) }
+                if music != nil || autoFightRunning { showToast(error.localizedDescription) }
                 else { status = error.localizedDescription }
             }
             await recognizer.close()
@@ -2712,6 +2782,7 @@ private extension GameProbeModel {
         if tcgRunning { return "tcg" }
         if tcgStepRunning { return "tcgStep" }
         if musicMode != nil { return "music" }
+        if autoFightRunning { return "autoFight" }
         if redemption.running { return "redemption" }
         if maps.isRecording { return "recording" }
         if operation != nil { return "operation" }

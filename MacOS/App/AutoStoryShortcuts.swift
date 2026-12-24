@@ -14,6 +14,8 @@ final class AutoStoryShortcuts {
         case quickTeleportHold
         case mapMask
         case skillCooldown
+        /// 独立自动战斗启停，不占用实时触发的开关。
+        case autoFight
         /// 开发者工具按需保存一帧，默认不分配快捷键。
         case gameScreenshot
 
@@ -26,6 +28,7 @@ final class AutoStoryShortcuts {
             case .quickTeleportHold: "手动触发快速传送（按住起效）"
             case .mapMask: "地图遮罩开关"
             case .skillCooldown: "冷却提示开关"
+            case .autoFight: "启动／停止自动战斗"
             case .gameScreenshot: "游戏截图"
             }
         }
@@ -176,6 +179,11 @@ final class AutoStoryShortcuts {
             model.triggerKeyMacro(shortcut)
             return
         }
+        // 独立战斗运行时实时任务已经暂停，仍须允许玩家用原快捷键停止。
+        if item == .autoFight {
+            if model.canUseAutoFightShortcut { model.toggleAutoFight() }
+            return
+        }
         // 独立任务会暂停实时触发。截图可以继续单独使用，由保存入口核对原神前台、截图窗口和权限。
         guard item == .gameScreenshot || model.gameWindowIsForeground else { return }
         let enabled: Bool
@@ -187,7 +195,7 @@ final class AutoStoryShortcuts {
         case .quickTeleportToggle:
             enabled = !model.quickTeleportSettings.enabled
             model.setQuickTeleportEnabled(enabled)
-        case .quickTeleportHold:
+        case .quickTeleportHold, .autoFight:
             return
         case .mapMask:
             enabled = !model.mapMask.enabled

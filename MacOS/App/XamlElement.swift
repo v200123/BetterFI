@@ -68,7 +68,8 @@ final class XamlElement {
 
     static func binding(_ input: String?) -> String? {
         guard let markup = markup(input), markup.kind == "Binding" else { return nil }
-        let first = markup.value.split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+        // 原版旋转寻敌等绑定在 Binding 后留有多个空格。
+        let first = markup.value.split(separator: ",", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
         if first.hasPrefix("Path=") { return String(first.dropFirst(5)) }
         return first.contains("=") ? nil : first
     }
@@ -150,6 +151,7 @@ enum WindowsViews {
         } else if path == "View/Pages/TriggerSettingsPage" {
             adaptTriggerSettings(in: document)
         } else if path == "View/Pages/TaskSettingsPage" {
+            adaptAutoFightSettings(in: document)
             adaptTcgSettings(in: document)
             adaptMusicGameSettings(in: document)
         } else if path.hasPrefix("View/Windows/AutoPick") && path.hasSuffix("ConfigWindow") {
@@ -567,6 +569,33 @@ enum WindowsViews {
             }
             return nil
         }
+    }
+
+    /// 只扩展独立战斗卡片。原版的自动秘境共用策略绑定，但不应随之获得启动入口。
+    private static func adaptAutoFightSettings(in document: XamlElement) {
+        guard let card = document.first(where: { element in
+            element.name == "CardExpander" && element.property("Header")?.first(where: {
+                XamlElement.binding($0["State"]) == "SoloTaskStates[auto_fight]"
+            }) != nil
+        }), let stack = card.content.first(where: { $0.name == "StackPanel" }),
+           let selector = stack.children.firstIndex(where: { $0.first("CombatStrategyPicker") != nil }),
+           let cooldown = stack.children.firstIndex(where: { row in
+               row.first { XamlElement.binding($0["Text"]) == "Config.AutoFightConfig.ActionSchedulerByCd" } != nil
+           }), selector < cooldown else { return }
+
+        // 切换输入方案时保留原版键鼠设置树，手柄只显示能实际执行的选项。
+        let details = XamlElement(id: -201, name: "macOS:CombatOptions", attributes: [:])
+        details.children = Array(stack.children.dropFirst(cooldown + 1))
+        stack.children.replaceSubrange((cooldown + 1)..., with: [details])
+        let row = stack.children[selector]
+        row.first("CombatStrategyPicker")?.attributes["SoloFight"] = "True"
+        row.first { $0.name == "TextBlock" && $0["Grid.Row"] == "1" }?.attributes["Text"] =
+            "{i18n:T 角色名 TXT 可按队伍匹配。数字槽位策略请直接选择文件。}"
+        // 原版「强制指定队伍」输入框位于已注释的卡片中，在选择器下方补上可编辑入口。
+        stack.children.insert(XamlElement(id: -202, name: "macOS:CombatTeamControl", attributes: [
+            "Margin": "16,0,52,0"
+        ]), at: selector + 1)
+        card.property("Header")?.first("Run")?.attributes["Text"] = "{Binding FightModeDescription, Mode=OneWay}"
     }
 
     /// 保留原版图标与展开状态，由 Mac 任务卡统一提供对局启停、策略和截图预览。

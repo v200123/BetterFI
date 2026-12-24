@@ -107,6 +107,10 @@ final class WindowsUISession {
 
     func value(_ binding: String?, page: String) -> String? {
         guard let binding else { return nil }
+        // 供 XAML 可见性和联动控件读取同一份战斗配置。
+        if let key = AutoFightConfiguration.Toggle(binding: binding) { return String(model.autoFightSettings[key]) }
+        if let key = AutoFightConfiguration.Text(binding: binding) { return model.autoFightSettings[key] }
+        if let key = AutoFightConfiguration.Number(binding: binding) { return String(model.autoFightSettings[key]) }
         if let option = DebugScreenshotSettings.Option(rawValue: binding) {
             return String(model.debugScreenshots[option])
         }
@@ -124,6 +128,9 @@ final class WindowsUISession {
             if let value = storyDiagnosticValue(binding) { return value }
         }
         switch binding {
+        case "FightModeDescription":
+            if model.autoFightRunning { return model.status + " · " }
+            return model.controllerMode.enabled ? "手柄模式 · 请在游戏中使用手柄，手动面向敌人 · " : "键鼠模式 · 请选择战斗策略并切回游戏 · "
         case "TcgModeDescription":
             // 折叠卡片也显示当前是否可以对局，切换模式不必重新加载页面。
             return model.controllerMode.enabled ? "在原神手柄模式下自动进行一场对局。" : "自动对局已禁用，请在首页开启「手柄模式」。"
@@ -205,6 +212,9 @@ final class WindowsUISession {
     }
 
     func textBinding(_ path: String?) -> Binding<String>? {
+        if let key = AutoFightConfiguration.Text(binding: path) {
+            return Binding(get: { self.model.autoFightSettings[key] }, set: { self.model.autoFightSettings[key] = $0 })
+        }
         if let key = AutoStorySettings.Key(binding: path), key == .priorities {
             return Binding(get: { self.model.storySettings[key] },
                            set: { self.model.setStorySetting(key, value: $0) })
@@ -220,6 +230,9 @@ final class WindowsUISession {
     }
 
     func toggleBinding(_ path: String?) -> Binding<Bool>? {
+        if let key = AutoFightConfiguration.Toggle(binding: path) {
+            return Binding(get: { self.model.autoFightSettings[key] }, set: { self.model.autoFightSettings[key] = $0 })
+        }
         if let path, let option = DebugScreenshotSettings.Option(rawValue: path) {
             return Binding(get: { self.model.debugScreenshots[option] },
                            set: { self.model.setDebugScreenshot(option, enabled: $0) })
@@ -233,6 +246,10 @@ final class WindowsUISession {
                            set: { self.model.setStorySetting(key, value: String($0)) })
         }
         switch path {
+        case "Config.AutoFightConfig.FightFinishDetectEnabled":
+            return Binding(get: { self.model.autoFightSettings.detectFinish }, set: { self.model.autoFightSettings.detectFinish = $0 })
+        case "Config.AutoFightConfig.EnableCombatTargeting":
+            return Binding(get: { self.model.autoFightSettings.targetEnemies }, set: { self.model.autoFightSettings.targetEnemies = $0 })
         case "Config.AutoRedeemCodeConfig.ClipboardListenerEnabled":
             return Binding(get: { self.model.redemption.listen }, set: { self.model.redemption.listen = $0 })
         case "ViewModel.UseBackgroundInput":
@@ -625,6 +642,7 @@ final class WindowsUISession {
 
     private static let documentation = [
         "GoToWikiUrlCommand": "doc.html",
+        "GoToAutoFightUrlCommand": "feats/task/domain.html",
         "GoToAutoMusicGameUrlCommand": "feats/task/music.html",
         "GoToPathingUrlCommand": "feats/autos/pathing.html",
         "GoToJsScriptUrlCommand": "feats/autos/jsscript.html",

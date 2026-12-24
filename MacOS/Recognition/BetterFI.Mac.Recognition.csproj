@@ -33,6 +33,8 @@
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Engine/**/*.cs" Link="Shared/Ocr/Engine/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/Rec.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrBackend.cs;../../BetterGenshinImpact/Core/Recognition/OCR/Paddle/IOcrInferenceSession.cs" Link="Shared/Ocr/Paddle/%(Filename)%(Extension)" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoSkip/Audio/SileroVadDetector.cs" Link="Shared/SileroVadDetector.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Model/ImageFeatureScorer.cs" Link="Shared/ImageFeatureScorer.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoFight/Model/MultiGameStatus.cs" Link="Shared/MultiGameStatus.cs" />
     <Compile Include="../../BetterGenshinImpact/GameTask/AutoPick/TextRectExtractor.cs" Link="Shared/TextRectExtractor.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Other)' != ''">
@@ -51,6 +53,10 @@
   <ItemGroup Condition="'$(PkgBetterGI_Assets_Model)' != ''">
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/avatar_side_classify_sim.onnx"
           TargetPath="SkillCooldown/avatar_side_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Common/q_classify_sim.onnx"
+          TargetPath="SkillCooldown/q_classify_sim.onnx" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/World/bgi_world.onnx"
+          TargetPath="MapModels/bgi_world.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Vad/silero_vad.onnx"
           TargetPath="StoryVoice/silero_vad.onnx" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgBetterGI_Assets_Model)/contentFiles/any/any/Assets/Model/Fish/bgi_fish.onnx"

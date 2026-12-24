@@ -178,6 +178,21 @@ struct XamlControl: View {
         case "ToggleSwitch", "CheckBox", "RadioButton": toggle(options)
         case "TextBox", "PasswordBox", "NumberBox", "RichTextBox", "AutoSuggestBox": field(options)
         case "ComboBox", "MultiSelectComboBox", "CascadeSelector", "ComboBoxWithPopup": combo(options)
+        case "CombatStrategyPicker" where options["SoloFight"] == "True":
+            @Bindable var fight = session.model.autoFightSettings
+            CombatStrategyPickerView(strategy: $fight.strategy, controller: session.model.controllerMode.enabled)
+                .disabled(session.model.autoFightRunning)
+        case "CombatTeamControl":
+            @Bindable var fight = session.model.autoFightSettings
+            CombatTeamControl(names: $fight.teamNames,
+                              controller: session.model.controllerMode.enabled ? session.model.controllerLayout : nil)
+                .disabled(session.model.autoFightRunning)
+        case "CombatOptions":
+            if session.model.controllerMode.enabled {
+                ControllerFightOptions(settings: session.model.autoFightSettings, pickEnabled: session.model.controllerPickEnabled)
+            } else {
+                group(children)
+            }
         case "TabControl": tabs(options)
         case "ControllerModeControl":
             ControllerModeControl(enabled: Binding(get: { session.model.controllerMode.enabled },

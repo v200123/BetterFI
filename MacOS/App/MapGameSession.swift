@@ -103,22 +103,27 @@ final class MapGameSession {
 
     private func withKeys(_ codes: [Int], _ perform: @MainActor () async throws -> Void) async throws {
         try checkForeground()
-        guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .combinedSessionState) else {
-            throw MapRouteError("缺少辅助功能授权，无法发送路线操作。")
-        }
-        let events = try codes.map { code in
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false) else {
-                throw MapRouteError("系统无法创建路线按键。")
-            }
-            down.flags = []
-            up.flags = []
-            return (down, up)
-        }
+        let events = try codes.map { try keyEvents($0) }
         for (down, _) in events { down.post(tap: .cghidEventTap) }
         defer { for (_, up) in events.reversed() { release(up) } }
 
         try await perform()
+    }
+
+    /// 统一标记模拟按键，避免战斗动作触发用户绑定的快捷键。
+    private func keyEvents(_ code: Int) throws -> (CGEvent, CGEvent) {
+        guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .combinedSessionState) else {
+            throw MapRouteError("缺少辅助功能授权，无法发送路线操作。")
+        }
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false) else {
+            throw MapRouteError("系统无法创建游戏按键。")
+        }
+        down.flags = []
+        up.flags = []
+        down.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
+        up.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
+        return (down, up)
     }
 
     /// 通过相对鼠标事件水平转动游戏镜头。
@@ -130,7 +135,98 @@ final class MapGameSession {
         }
         event.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
         event.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+        event.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
         event.post(tap: .cghidEventTap)
+    }
+
+    /// 确认识别帧所属的原神窗口仍有效，再依据该帧执行战斗输入。
+    func checkCombatInput() throws {
+        try checkForeground()
+        guard PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
+            throw MapRouteError("自动战斗仅支持原神窗口。")
+        }
+        let bounds = try windowBounds()
+        guard lastWindowBounds == bounds else { throw WindowMoved() }
+    }
+
+    /// 将捕获有效画面映射到系统坐标，供战斗识别框绘制使用。
+    func combatDrawingBounds() throws -> CGRect {
+        try checkCombatInput()
+        guard let window = lastWindowBounds else { throw WindowMoved() }
+        return CGRect(x: window.minX + contentBounds.minX * window.width,
+                      y: window.minY + contentBounds.minY * window.height,
+                      width: contentBounds.width * window.width, height: contentBounds.height * window.height)
+    }
+
+    /// 只为这一轮策略创建按下和释放事件，调用者负责在退出时倒序释放。
+    func beginCombatInput(_ input: CombatInput, at recordedCursor: CGPoint? = nil) throws -> CGEvent {
+        try checkCombatInput()
+        return try postCombatInput(input, at: recordedCursor)
+    }
+
+    /// 生成对应的按下和释放事件，确保取消时能够成对释放。
+    private func postCombatInput(_ input: CombatInput, at recordedCursor: CGPoint?) throws -> CGEvent {
+        let events: (CGEvent, CGEvent)
+        switch input {
+        case .key(let code):
+            events = try keyEvents(code)
+        case .mouse(let number):
+            let position = try recordedCursor ?? combatPointer()
+            let button = [CGMouseButton.left, .right, .center][number]
+            let down = [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown][number]
+            let up = [CGEventType.leftMouseUp, .rightMouseUp, .otherMouseUp][number]
+            events = try (mouse(down, at: position, button: button), mouse(up, at: position, button: button))
+        }
+        events.0.post(tap: .cghidEventTap)
+        return events.1
+    }
+
+    /// 将录制中的绝对坐标限定在捕获画面，对按住鼠标的录制发送对应拖动事件。
+    func moveCombatPointer(to point: CGPoint, held: [CombatInput]) throws -> CGPoint {
+        let location = try screenLocation(point)
+        let button = held.compactMap { input -> Int? in
+            guard case .mouse(let button) = input else { return nil }
+            return button
+        }.first
+        let combinations: [(CGEventType, CGMouseButton)] = [
+            (.leftMouseDragged, .left), (.rightMouseDragged, .right), (.otherMouseDragged, .center)
+        ]
+        let (type, mouseButton) = button.map { combinations[$0] } ?? (.mouseMoved, .left)
+        let event = try mouse(type, at: location, button: mouseButton)
+        event.post(tap: .cghidEventTap)
+        return location
+    }
+
+    /// 录制的相对移动按游戏所在屏幕的像素缩放，比照原版录制 DPI。
+    var combatWindowScale: Double {
+        guard let bounds = lastWindowBounds,
+              let screen = NSScreen.screens.first(where: { screen in
+                  guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return false }
+                  return CGDisplayBounds(displayID).contains(CGPoint(x: bounds.midX, y: bounds.midY))
+              }) else { return 1 }
+        return screen.backingScaleFactor
+    }
+
+    /// 战斗镜头滚轮使用鼠标当前位置，避免地图操作使用的中央定位影响摇杆锁定。
+    func combatScroll(_ count: Int32) throws {
+        try checkCombatInput()
+        let position = try combatPointer()
+        guard CGPreflightPostEventAccess(),
+              let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                  wheel1: count, wheel2: 0, wheel3: 0) else {
+            throw MapRouteError("无法发送战斗滚轮事件。")
+        }
+        event.location = position
+        event.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// 鼠标同步动作不能越过已确认的游戏窗口。
+    private func combatPointer() throws -> CGPoint {
+        guard let point = CGEvent(source: nil)?.location, try windowBounds().contains(point) else {
+            throw MapRouteError("请将鼠标放在原神窗口内，再执行战斗鼠标操作。")
+        }
+        return point
     }
 
     /// 点击识别到的游戏窗口内位置，并等待游戏界面响应。
@@ -212,6 +308,7 @@ final class MapGameSession {
             throw MapRouteError("系统无法创建地图缩放事件。")
         }
         event.location = location
+        event.setIntegerValueField(.eventSourceUserData, value: PlayCoverGame.syntheticInputTag)
         event.post(tap: .cghidEventTap)
     }
 
@@ -228,7 +325,8 @@ final class MapGameSession {
         }
     }
 
-    private func release(_ event: CGEvent) {
+    /// 失焦后只给原游戏进程发送抬起事件。
+    func release(_ event: CGEvent) {
         if PlayCoverGame.isForeground(app) { event.post(tap: .cghidEventTap) }
         else if !app.isTerminated { event.postToPid(app.processIdentifier) }
     }
@@ -263,7 +361,7 @@ final class MapGameSession {
 
     private func checkForeground() throws {
         try Task.checkCancellation()
-        guard PlayCoverGame.isForeground(app) else { throw MapRouteError("原神已失焦，地图追踪已停止。") }
+        guard PlayCoverGame.isForeground(app) else { throw MapRouteError("原神已失焦，已停止游戏输入。") }
     }
 
     private func windowBounds() throws -> CGRect {
