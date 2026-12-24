@@ -267,6 +267,15 @@ wait(0.3)
 
 已通过地图外排除、16:10 传送按钮坐标和候选排序的离线自检。实机中已观察到点位选择与 F 键提交，但传送面板出现、加载完成和不同点位仍待完整验证。
 
+### 运行日志
+
+打开「设置 → 运行日志」查看本次启动后的任务消息。列表按时间倒序排列，最多保留 500 条。可以搜索时间、来源和正文，例如「一条龙」「键盘和鼠标」或「自动战斗」。选择「常规设置」回到原有设置页。
+
+- 「暂停刷新」固定正在查看的内容，任务和记录照常进行。「继续刷新」会显示最新消息。
+- 右键一行可以复制该条日志。「复制结果」按显示顺序复制全部匹配项。日志可能包含脚本输出和本机文件名，分享前请检查内容。
+- 清空会删除本页全部记录，包括筛选掉的条目。关闭遮罩、停止截图器或切换页面都不会清空记录，退出 BetterFI 后清空。
+- 查看日志无需开启本机外部访问服务。日志页仅显示任务消息，系统统一日志里的逐帧调试信息仍用 macOS「控制台」查看。
+
 ### 启用遮罩窗口
 
 在「设置 → 软件设置 → 启用遮罩窗口」控制游戏内浮层，默认开启，修改立即生效。启动截图器并切回原神后，左下角会显示任务状态和最近两条任务消息。展开卡片可以分别开关「显示任务状态栏」和「显示最近两条任务日志」。日志仅保存在当前会话的内存里。
@@ -613,6 +622,19 @@ xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 -
 xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
   MacOS/App/RecognitionTemplate*.swift MacOS/Tests/RecognitionTemplateChecks.swift -o "$test_dir/RecognitionTemplateChecks"
 "$test_dir/RecognitionTemplateChecks"
+~~~
+
+## 运行日志离线检查
+
+使用已打包的设置导航和临时数据，检查消息处理、筛选、暂停、复制文本、容量与深浅色布局。检查过程不读取游戏窗口或系统剪贴板。
+
+~~~zsh
+test_dir=$(mktemp -d)
+ln -s "$PWD/MacOS/bin/Build.noindex/BetterFI.app/Contents/Resources/WindowsUI" "$test_dir/WindowsUI"
+xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macosx14.0 \
+  MacOS/App/{RuntimeLog,RuntimeLogSettings,XamlElement,FluentButtonStyle,FluentCardBackground,FluentTheme,FluentFieldStyle,FluentElevationBorder,FluentScrollView,FluentScroller,FluentTabBar}.swift \
+  MacOS/Tests/RuntimeLogChecks.swift -o "$test_dir/RuntimeLogChecks"
+"$test_dir/RuntimeLogChecks"
 ~~~
 
 ## 遮罩窗口离线检查

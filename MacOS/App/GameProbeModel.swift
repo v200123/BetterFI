@@ -83,6 +83,8 @@ final class GameProbeModel {
     @ObservationIgnored private lazy var storySynopsis = StorySynopsisController(settings: storySettings)
     /// 游戏左下角的状态和最近消息。
     @ObservationIgnored private let statusOverlay = GameStatusOverlay()
+    /// 设置页跨任务保留会话消息，切换页面或停止截图器不会清空。
+    let runtimeLog = RuntimeLog()
     /// 只保留本次连接中的短日志。
     @ObservationIgnored private var statusLog = GameStatusLog()
     /// 仅在存在合适的捕获目标时跟随窗口，不增加识别频率。
@@ -114,9 +116,10 @@ final class GameProbeModel {
         get { taskStatus ?? permissionStatus }
         set {
             if taskStatus != newValue {
-                if redemption.running { externalStatus = "兑换任务状态已更新。" }
-                else if captureConnection?.window.isGame == false { externalStatus = "当前连接的是非游戏窗口。" }
-                else { externalStatus = Self.externalMessage(newValue) }
+                let message = RuntimeLog.safeStatus(newValue, redeeming: redemption.running,
+                                                    otherWindow: captureConnection?.window.isGame == false)
+                runtimeLog.append(message, source: logSource)
+                externalStatus = Self.externalMessage(message)
                 if let externalStatus { externalAccess.log(externalStatus, source: tcgRunning ? "TCG" : "BetterFI") }
             }
             if taskStatus != newValue, maskWindow[.enabled], maskWindow[.log],
@@ -126,6 +129,22 @@ final class GameProbeModel {
             taskStatus = newValue
         }
     }
+    /// 按当前任务槽标注来源，避免根据状态文案推断任务。
+    private var logSource: String {
+        switch externalTask {
+        case "oneDragon": "一条龙"
+        case "enterGame": "进入游戏"
+        case "tcg", "tcgStep": "七圣召唤"
+        case "music": "自动演奏"
+        case "autoFight": "自动战斗"
+        case "redemption": "兑换码"
+        case "recording": "路线录制"
+        case "operation": "任务"
+        case "realtime": "实时触发"
+        default: "BetterFI"
+        }
+    }
+
     private(set) var frame: CGImage?
     private(set) var hasGame = false
     private static let captureStartWarningText = "请先启动原神或指定原神窗口！"
@@ -361,6 +380,7 @@ final class GameProbeModel {
             let pickKey = autoPickKey
             Task { await recognizer.warmUp(pickKey: pickKey) }
         }
+        runtimeLog.append("BetterFI 已启动。", source: "BetterFI")
         loadGenshinInstallSettings()
         refreshDetectedGenshinInstallPath()
         if let settings = PickFilterSettings.load() {
@@ -2208,18 +2228,23 @@ final class GameProbeModel {
     /// 一整轮共用独占任务，组间不重启拾取、剧情等实时触发。
     func startOneDragon(from id: UUID? = nil) {
         guard canStartMapTask else { return }
+        /// 启动前的错误只显示在一条龙页，单独记入本机日志以便切页后排查。
+        func reportStartFailure(_ message: String) {
+            oneDragon.message = message
+            runtimeLog.append(message, source: "一条龙")
+        }
         guard captureConnection?.window.isGame != false else {
-            oneDragon.message = "请先停止非原神窗口的截图器。"
+            reportStartFailure("请先停止非原神窗口的截图器。")
             return
         }
         guard let app = gameApplication, PlayCoverGame.gameBundleIDs.contains(app.bundleIdentifier ?? "") else {
-            oneDragon.message = "请先启动原神并进入大世界。"
+            reportStartFailure("请先启动原神并进入大世界。")
             return
         }
         let options = maps.options
         let steps: [OneDragonFlow.RunItem]
         do { steps = try oneDragon.prepare(groups: maps.groups, from: id) }
-        catch { oneDragon.message = error.localizedDescription; return }
+        catch { reportStartFailure(error.localizedDescription); return }
         run(in: app, allowWhilePicking: true, onFinish: {
             self.oneDragon.finish(cancelled: Task.isCancelled)
         }) { app in
@@ -2234,7 +2259,15 @@ final class GameProbeModel {
             try await self.oneDragon.execute(steps) { group in
                 try Task.checkCancellation()
                 guard !app.isTerminated else { throw MapRouteError("原神已退出。") }
-                try await self.executeMapGroup(group, entries: group.entries, options: options, game: game)
+                // 允许失败后继续时，组内错误不会到达最外层的任务提示。
+                do {
+                    try await self.executeMapGroup(group, entries: group.entries, options: options, game: game)
+                } catch {
+                    if !(error is CancellationError), self.oneDragon.current.continueOnError {
+                        self.runtimeLog.append("配置组「\(group.name)」失败，\(error.localizedDescription)", source: "一条龙")
+                    }
+                    throw error
+                }
             }
             self.status = self.oneDragon.message
         }
@@ -2345,6 +2378,7 @@ final class GameProbeModel {
                 try await GameControllerScheme.selectKeyboardMouse(in: app) {
                     self.saveControllerLayout(.keyboardMouse)
                 }
+                runtimeLog.append("已确认原神和 BetterFI 均使用「键盘和鼠标」。", source: "手柄")
             } catch {
                 if !Task.isCancelled { showToast(error.localizedDescription) }
                 throw error
@@ -2413,6 +2447,7 @@ final class GameProbeModel {
                     try maps.appendRun(route, account: options.account, succeeded: false, detail: error.localizedDescription)
                     throw error
                 }
+                runtimeLog.append("路线「\(route.name)」执行失败，\(error.localizedDescription)", source: logSource)
                 attempt += 1
                 status = "正在重试路线「\(route.name)」，第 \(attempt) 次。"
                 try await Task.sleep(for: .milliseconds(700))
@@ -2757,6 +2792,12 @@ private extension GameProbeModel {
         return String(text.prefix(512))
     }
 
+    /// 设置页也能查看已接受的外部控制动作，不记录请求参数或凭据。
+    func logExternalAction(_ message: String) {
+        runtimeLog.append(message, source: "外部访问")
+        externalAccess.log(message, source: "ExternalAccess")
+    }
+
     /// 读取应用已有状态不会连接截图器、主动识图或申请系统权限。
     func handleExternalRequest(_ request: ExternalAccessRequest) async -> ExternalAccessService.Response {
         switch request.method {
@@ -2805,7 +2846,7 @@ private extension GameProbeModel {
             if tcgRunning { stopTcg() }
             else if let operation { operation.cancel() }
             else { cancel() }
-            externalAccess.log("已请求停止 \(task)。", source: "ExternalAccess")
+            logExternalAction("已请求停止 \(task)。")
             return ["accepted": true, "task": task]
         default: return ["error": "不支持的操作。"]
         }
@@ -2858,7 +2899,7 @@ private extension GameProbeModel {
     func startExternalTask(_ task: String?) -> ExternalAccessService.Response {
         if task == "enterGame" {
             if let reason = startGameEntry(external: true) { return ["error": reason] }
-            externalAccess.log("已请求启动 enterGame。", source: "ExternalAccess")
+            logExternalAction("已请求启动 enterGame。")
             return ["accepted": true, "task": "enterGame"]
         }
         guard let task, task == "tcg" || task == "realtime" else { return ["error": "任务仅支持 enterGame、tcg 或 realtime。"] }
@@ -2885,7 +2926,7 @@ private extension GameProbeModel {
             resumeRealtimeIfReady()
             guard realtimeTask != nil else { return ["error": "实时任务尚未启动，请检查游戏窗口。"] }
         }
-        externalAccess.log("已请求启动 \(task)。", source: "ExternalAccess")
+        logExternalAction("已请求启动 \(task)。")
         return ["accepted": true, "task": task]
     }
 
@@ -2903,7 +2944,7 @@ private extension GameProbeModel {
         case "skillCooldown": setSkillCooldownEnabled(enabled)
         default: return ["error": "未知功能，请通过 get_bgi_trigger_status 查看支持的名称。"]
         }
-        externalAccess.log("\(name) 已\(enabled ? "开启" : "关闭")。", source: "ExternalAccess")
+        logExternalAction("\(name) 已\(enabled ? "开启" : "关闭")。")
         return externalTriggers
     }
 

@@ -16,7 +16,12 @@ struct WindowsPageView: View {
             let presentation = XamlPresentation(page: name, resources: XamlResources(document: document, theme: theme),
                                                 theme: theme, session: session, item: WindowsPageDefaults.values(for: name))
             Group {
-                if name == "NotificationSettingsPage" {
+                if name == "CommonSettingsPage" {
+                    RuntimeLogSettings(log: session.model.runtimeLog, selection: session.tab("CommonSettingsPage", default: 0),
+                                       theme: theme) {
+                        scrollingPage(document, presentation: presentation)
+                    }
+                } else if name == "NotificationSettingsPage" {
                     FluentScrollView {
                         NotificationSettingsPage(service: session.model.notifications, theme: theme)
                     }
@@ -33,10 +38,7 @@ struct WindowsPageView: View {
                         }
                     }
                 } else if document.name == "Page" {
-                    FluentScrollView {
-                        pageContent(document, presentation: presentation)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    }
+                    scrollingPage(document, presentation: presentation)
                 } else {
                     XamlControl(node: document, presentation: presentation)
                 }
@@ -57,6 +59,14 @@ struct WindowsPageView: View {
             }
         } else {
             ContentUnavailableView("无法读取界面", systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    /// 常规设置和其余 Windows 页面共用原有的滚动布局。
+    private func scrollingPage(_ document: XamlElement, presentation: XamlPresentation) -> some View {
+        FluentScrollView {
+            pageContent(document, presentation: presentation)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 
