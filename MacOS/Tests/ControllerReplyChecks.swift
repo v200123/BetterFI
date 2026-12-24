@@ -6,6 +6,33 @@ import os
 @main
 @MainActor
 struct ControllerReplyChecks {
+    /// 不依赖系统 OCR 返回的具体字符串，检查裁图没有丢失较暗的末字、上下边界和左右留白。
+    static func checkReplyTextRegion() {
+        let context = CGContext(data: nil, width: 240, height: 40, bitsPerComponent: 8, bytesPerRow: 240,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        context.setFillColor(gray: 0.1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 240, height: 40))
+        let blank = context.makeImage()!
+        precondition(AutoStoryVision.replyTextRegion(blank) === blank, "空行仍需交给后备识别")
+
+        // 首字高亮，末字靠下且只靠局部明暗差可辨认。两者间的空白必须保留。
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 20, y: 20, width: 12, height: 20))
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 108, y: 0, width: 12, height: 20))
+        let region = AutoStoryVision.replyTextRegion(context.makeImage()!)
+        precondition(region.width == 112 && region.height == 40, "选项首尾或留白不完整")
+
+        // 浅色背景上的暗字无法通过亮点推断边界，应保持整行。
+        context.setFillColor(gray: 0.9, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 240, height: 40))
+        context.setFillColor(gray: 0.1, alpha: 1)
+        context.fill(CGRect(x: 60, y: 8, width: 18, height: 24))
+        let light = context.makeImage()!
+        precondition(AutoStoryVision.replyTextRegion(light) === light, "浅色背景不应裁掉暗字")
+        print("普通回复空行、低亮度末字与浅色背景裁剪检查通过")
+    }
+
     /// 使用真实的气泡与手柄工具栏模板，按出现识别异常时的窗口尺寸合成两行选项。
     static func frame(focus: Int?, blank: Bool = false, single: Bool = false, width: Int = 1863,
                       shade: CGFloat = 0.17, last: String = "等一下再去", choices: Bool = true) -> CGImage {
@@ -168,7 +195,11 @@ struct ControllerReplyChecks {
     static func checkSlowReply(width: Int) async throws {
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         let vision = AutoStoryVision(textRecognition: StoryTextRecognition { image, request in
-            if width == 1845 { precondition(image.width == 516 && image.height == 124) }
+            if width == 1845 {
+                // 两条短回复只保留文字与边距。每行放大为 80 像素，上方和行间留白不变。
+                precondition(image.width < 516 && image.width.isMultiple(of: 2) && image.height == 204,
+                             "短回复拼图尺寸异常 \(image.width) × \(image.height)")
+            }
             attempts.withLock { $0 += 1 }
             Thread.sleep(forTimeInterval: 0.32)
             try VNImageRequestHandler(cgImage: image).perform([request])
@@ -188,6 +219,11 @@ struct ControllerReplyChecks {
             precondition(page.observation.options.count == 2 && page.observation.controllerTalk)
             if width == 1845 {
                 precondition(page.observation.controllerFocusY == (image === initial ? 561 : 651))
+                // 预处理仅作用于 Vision 拼图，原始游戏选项框仍保留完整的点击和缓存范围。
+                let bounds = CGRect(origin: .zero, size: page.size)
+                precondition(page.observation.options.allSatisfy {
+                    $0.rect.intersection(bounds).size == CGSize(width: 516, height: 40)
+                })
             }
             try await trigger.processController(page, now: start, valid: {
                 !expired && ContinuousClock.now - start < .milliseconds(200)
@@ -346,6 +382,7 @@ struct ControllerReplyChecks {
         let saved = defaults.object(forKey: key)
         defer { defaults.set(saved, forKey: key) }
         defaults.removeObject(forKey: key)
+        checkReplyTextRegion()
         try await check(forcePaddle: true)
         try await checkSingleReply()
         try await check(forcePaddle: false)

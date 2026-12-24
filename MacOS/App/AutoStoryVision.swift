@@ -245,7 +245,7 @@ actor AutoStoryVision {
 
     /// 放大后系统可能漏掉很短的提示。仅在没有读到文字时用原尺寸复核，绝不覆盖其他操作提示。
     nonisolated private func readContinueLabel(_ crop: CGImage) throws -> String {
-        let label = try readLines([crop], footer: true).joined()
+        let label = try readLines([crop], layout: .footer).joined()
         guard label.isEmpty, !Task.isCancelled else { return label }
         return try readLines([crop]).joined()
     }
@@ -367,7 +367,8 @@ actor AutoStoryVision {
         var lines = Array(repeating: "", count: crops.count)
         if await retryVisionAfter.map({ $0 <= .now }) ?? true {
             do {
-                lines = try readLines(crops)
+                // 仅改变 Vision 的输入图，保留原始裁图供 Paddle 复核及新帧比对。
+                lines = try readLines(crops, layout: .reply)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -402,17 +403,54 @@ actor AutoStoryVision {
         let height = CGFloat(image.height)
         let footer = CGRect(x: width * 0.53, y: height * 0.895, width: width * 0.32, height: height * 0.085)
         guard let crop = image.cropping(to: footer.integral) else { return false }
-        let text = try readLines([crop], footer: true).joined()
+        let text = try readLines([crop], layout: .footer).joined()
         return AutoHangoutRoute.hasSkipPrompt(text)
     }
 
-    nonisolated private func readLines(_ crops: [CGImage], footer: Bool = false) throws -> [String] {
-        guard !crops.isEmpty else { return [] }
+    /// 普通回复按单行放大，邀约和原尺寸提示保留默认布局，操作栏单独配置识别语言。
+    private enum TextLayout { case original, reply, footer }
+
+    /// 只缩短单行左右的空白，保留原图颜色、标点和完整行高。弱光或背景过亮时可保留整行。
+    nonisolated static func replyTextRegion(_ image: CGImage) -> CGImage {
+        let width = image.width, height = image.height
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let data = context.data else { return image }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // 亮字和有明显明暗变化的列都要保留，避免只截取一段高亮文字而丢掉较暗的首尾。
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        func hasInk(_ x: Int) -> Bool {
+            var lo = 255, hi = 0
+            for y in 0..<height {
+                let value = Int(pixels[y * width + x])
+                lo = min(lo, value)
+                hi = max(hi, value)
+                if hi > 170 || hi - lo > 60 { return true }
+            }
+            return false
+        }
+        // 像素指针由灰度上下文所有。首尾各留少量空白，避免贴边笔画被识别器截断。
+        return withExtendedLifetime(context) {
+            let columns = 0..<width
+            guard let first = columns.first(where: hasInk), let last = columns.last(where: hasInk),
+                  last > first else { return image }
+            let margin = 6
+            let start = max(0, first - margin), end = min(width, last + 1 + margin)
+            guard start > 0 || end < width else { return image }
+            return image.cropping(to: CGRect(x: start, y: 0, width: end - start, height: height)) ?? image
+        }
+    }
+
+    /// 将同页选项拼成一张图，只发起一次 Vision 请求，按行中心还原原有顺序。
+    nonisolated private func readLines(_ images: [CGImage], layout: TextLayout = .original) throws -> [String] {
+        guard !images.isEmpty else { return [] }
+        let crops = layout == .reply ? images.map(Self.replyTextRegion) : images
         var rows: [CGRect] = []
         var y = 12
         for crop in crops {
-            // 操作栏的字比对话小，低分辨率下放大两倍后再交给 Vision。
-            let width = footer ? min(1280, crop.width * 2) : min(960, crop.width)
+            // 操作栏和普通回复放大两倍后再交给 Vision，限制长行宽度以控制拼图开销。
+            let width = layout == .original ? min(960, crop.width) : min(1280, crop.width * 2)
             let height = max(1, crop.height * width / crop.width)
             rows.append(CGRect(x: 0, y: y, width: width, height: height))
             y += height + 16
@@ -428,7 +466,7 @@ actor AutoStoryVision {
             context.draw(image, in: CGRect(x: row.minX, y: CGFloat(y) - row.maxY, width: row.width, height: row.height))
         }
         guard let sheet = context.makeImage() else { return Array(repeating: "", count: crops.count) }
-        let observations = try textRecognition.read(sheet, footer: footer)
+        let observations = try textRecognition.read(sheet, footer: layout == .footer)
         return rows.map { row in
             observations.filter { row.minY <= (1 - $0.boundingBox.midY) * CGFloat(y)
                 && (1 - $0.boundingBox.midY) * CGFloat(y) <= row.maxY }
