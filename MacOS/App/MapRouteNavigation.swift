@@ -81,6 +81,8 @@ final class MapRouteNavigation {
                 drawing.segments.append(.init(start: from, end: p, passed: i < index))
             }
             previous = p
+            // 起点固定在首个可导航位置，和随进度变化的下一点分别绘制。
+            if !mini && i == 0 && area.contains(p) { drawing.start = p }
             if i == index { drawing.next = p }
             if visible.contains(p) && i > index {
                 if points[i].type == "teleport" { drawing.teleports.append(p) }
@@ -110,6 +112,8 @@ struct RouteDrawing {
 
     /// 所有穿过当前视野的线段。
     var segments: [Segment] = []
+    /// 大地图视野内的路线起点。传送时保留锚点坐标。
+    var start: CGPoint?
     /// 下一点未裁剪的位置，离屏时用于计算边缘指针。
     var next: CGPoint?
     /// 普通目标或终点。

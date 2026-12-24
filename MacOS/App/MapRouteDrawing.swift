@@ -53,6 +53,8 @@ extension RouteDrawing {
                 dot.stroke()
             }
         }
+        // 起点与下一点重合时保留黄色圆心，走完路线后仍能看到起点。
+        if let start { drawStart(at: start, in: area) }
         guard let next else { return }
         let dx = next.x - area.midX, dy = next.y - area.midY
         let length = hypot(dx, dy)
@@ -77,6 +79,47 @@ extension RouteDrawing {
         target.fill()
         NSColor.black.withAlphaComponent(0.9).setStroke()
         target.stroke()
+    }
+
+    /// 用空心圆标出准确位置，露出中心的传送锚点和导航标记。
+    private func drawStart(at point: CGPoint, in area: CGRect) {
+        let purple = NSColor(srgbRed: 0.39, green: 0.18, blue: 0.77, alpha: 1)
+        let radius: CGFloat = 15
+        let ring = NSBezierPath(ovalIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                               width: 2 * radius, height: 2 * radius))
+        NSColor.white.setStroke()
+        ring.lineWidth = 5
+        ring.stroke()
+        purple.setStroke()
+        ring.lineWidth = 2.5
+        ring.stroke()
+
+        // 优先贴在圆环上方，靠近地图边缘时换到能避开黄色下一点的一侧。
+        let label = NSAttributedString(string: "起点", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .bold), .foregroundColor: NSColor.white
+        ])
+        let size = label.size()
+        let width = size.width + 16, height = size.height + 6
+        let visible = area.insetBy(dx: 2, dy: 2)
+        let x = min(max(visible.minX, point.x - width / 2), visible.maxX - width)
+        let y = min(max(visible.minY, point.y - height / 2), visible.maxY - height)
+        let boxes = [
+            CGRect(x: x, y: point.y - radius - height, width: width, height: height),
+            CGRect(x: x, y: point.y + radius, width: width, height: height),
+            CGRect(x: point.x + radius, y: y, width: width, height: height),
+            CGRect(x: point.x - radius - width, y: y, width: width, height: height)
+        ].filter { visible.contains($0) }
+        guard let box = boxes.first(where: { rect in
+            guard let next else { return true }
+            return !rect.insetBy(dx: -10, dy: -10).contains(next)
+        }) ?? boxes.first else { return }
+        let badge = NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7)
+        purple.setFill()
+        badge.fill()
+        NSColor.white.setStroke()
+        badge.lineWidth = 1.5
+        badge.stroke()
+        label.draw(at: CGPoint(x: box.minX + 8, y: box.minY + 3))
     }
 
     /// 提示紧贴小地图下方，避开可选的南方标记。

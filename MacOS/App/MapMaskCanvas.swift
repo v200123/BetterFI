@@ -62,7 +62,7 @@ final class MapMaskCanvas: NSView {
     /// 静止帧仍会更新导航进度，比较实际绘制内容，避免漏掉跳点、距离或虚实线变化。
     private func sameDrawing(_ a: RouteDrawing?, _ b: RouteDrawing?) -> Bool {
         guard let a, let b else { return a == nil && b == nil }
-        return a.caption == b.caption && a.next == b.next && a.targets == b.targets
+        return a.caption == b.caption && a.start == b.start && a.next == b.next && a.targets == b.targets
             && a.fights == b.fights && a.teleports == b.teleports
             && a.segments.elementsEqual(b.segments) {
                 $0.start == $1.start && $0.end == $1.end && $0.passed == $1.passed

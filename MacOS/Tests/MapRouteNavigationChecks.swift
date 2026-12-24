@@ -23,6 +23,10 @@ enum MapRouteNavigationChecks {
         // 大地图浏览保持进度，传送标记显示锚点本身而不是落地点。
         let full = nav.project(in: area, mini: false, using: mini.project)
         precondition(nav.index == 0 && full.teleports.first == CGPoint(x: 70, y: 120))
+        // 起点中心在视口外时不标记可见的后续点，缩小地图后按新比例投影。
+        precondition(full.start == nil)
+        let wide = MapMaskProjection.MiniViewport(center: mini.center, halfWidth: .init(x: -200, y: 0), area: mini.area)
+        precondition(nav.project(in: area, mini: false, using: wide.project).start == CGPoint(x: 65, y: 140))
         let now = ContinuousClock.now
         nav.update(x: 110, y: 0, at: now)
         nav.update(x: 110, y: 0, at: now + .seconds(2))
@@ -43,6 +47,18 @@ enum MapRouteNavigationChecks {
         precondition(nav.finished && nav.project(in: area, mini: true, using: mini.project).next == nil)
         nav.select(-1)
         precondition(nav.index == 0)
+        // 从第二段开始，跳过前导朝向点。大地图始终标记原始传送锚点，小地图只导航到落点。
+        route.points.removeFirst(2)
+        let guide = try MapRouteNavigation(route: route) { _ in .init(x: 30, y: 20) }
+        let anchor = CGPoint(x: 70, y: 120)
+        let landing = guide.project(in: area, mini: true, using: mini.project)
+        precondition(landing.start == nil && landing.next == CGPoint(x: 90, y: 120))
+        precondition(guide.project(in: area, mini: false, using: mini.project).start == anchor)
+        guide.select(1)
+        let advanced = guide.project(in: area, mini: false, using: mini.project)
+        precondition(advanced.start == anchor && advanced.next == CGPoint(x: 110, y: 135))
+        guide.select(guide.points.count)
+        precondition(guide.project(in: area, mini: false, using: mini.project).start == anchor)
         route.mapName = "TheChasm"
         precondition((try? MapRouteNavigation(route: route)) == nil)
         precondition((try? MapRouteNavigation(route: MapRoute())) == nil)
@@ -58,6 +74,6 @@ enum MapRouteNavigationChecks {
             precondition(guide.finished)
             print(sample.name, sample.points.count, "→", guide.index)
         }
-        print("导航进度、断线、重定位、视口边缘和手动跳点检查通过")
+        print("路线起点、导航进度、断线、重定位、视口边缘和手动跳点检查通过")
     }
 }
