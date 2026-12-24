@@ -13,8 +13,25 @@ enum ControllerKeyboardLayout: String, CaseIterable, Sendable {
     /// 各功能共享同一份 BetterFI 偏好，不改动游戏或系统设置。
     static let storageKey = "ControllerKeyboardLayout"
 
-    /// 仅键盘方案使用 R 模拟 RT，键盘和鼠标方案的 R 已分配给 RB。
-    var rightTriggerCode: Int? { self == .keyboardOnly ? kVK_ANSI_R : nil }
+    /// 右扳机 RT 的实际输入设备。键盘和鼠标布局中的 R 已分配给 RB。
+    enum RightTrigger: Equatable, Sendable {
+        /// 仅键盘布局的虚拟键码。
+        case key(Int)
+        /// 键盘和鼠标布局的左键。
+        case leftMouse
+    }
+
+    /// 战技和配置预览共用映射，避免将鼠标按键作为键码发送。
+    var rightTrigger: RightTrigger { self == .keyboardOnly ? .key(kVK_ANSI_R) : .leftMouse }
+
+    /// 按键宏仅接受键盘 RT，继续保留原有的未映射提示。
+    var rightTriggerCode: Int? {
+        guard case .key(let code) = rightTrigger else { return nil }
+        return code
+    }
+
+    /// 只有键盘和鼠标布局使用鼠标相对移动模拟右摇杆。
+    var usesMouseLook: Bool { self == .keyboardMouse }
 
     /// 与系统面板一致的方案名称。
     var title: String { self == .keyboardOnly ? "仅键盘" : "键盘和鼠标" }

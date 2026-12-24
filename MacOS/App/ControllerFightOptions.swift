@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// 手柄使用视野内的敌人血条判断战斗结束，无需键鼠的转向、编队和复苏控制。
+/// 手柄根据可见血条判断战斗结束，键盘和鼠标方案还可控制右摇杆。
 struct ControllerFightOptions: View {
     /// 与键鼠模式共用可执行的开关，不改写其他键鼠设置。
     @Bindable var settings: AutoFightSettings
+
+    /// 任务实际使用的方案，开启自动切换时可与当前手动选择不同。
+    let layout: ControllerKeyboardLayout
 
     /// 手柄拾取开关由全局手柄设置统一管理。
     let pickEnabled: Bool
@@ -12,9 +15,14 @@ struct ControllerFightOptions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Divider()
+            if layout.usesMouseLook {
+                option("自动水平跟随敌人", isOn: $settings.controllerCamera)
+                Text("开启后，镜头会跟随视野内的敌人血条左右调整，丢失目标后短暂搜索。你可以随时手动转向。")
+                    .foregroundStyle(.secondary).font(fluentFont(12)).fixedSize(horizontal: false, vertical: true)
+            }
             option("自动检测战斗结束", isOn: $settings.detectFinish)
             if settings.detectFinish {
-                Text("看到敌人后，血条连续消失时将结束战斗。敌人离开视野也可能触发，请保持镜头朝向目标。")
+                Text("检测到敌人后，血条连续消失时会结束战斗。敌人离开视野也可能触发。")
                     .foregroundStyle(.secondary).font(fluentFont(12)).fixedSize(horizontal: false, vertical: true)
                 number(.initialBlock)
                 option("更快触发战斗结束检查", isOn: $settings[AutoFightConfiguration.Toggle.fastCheck])

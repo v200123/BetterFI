@@ -10,28 +10,25 @@ struct CombatTeamControl: View {
     /// 提示不同策略的队伍来源，避免把策略正文填入队伍名称。
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("手动指定队伍")
-                    Text("按槽位顺序填写角色名，用逗号分隔。留空时自动识别。")
-                        .font(fluentFont(12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 8) {
+                Text("手动指定队伍")
                 Spacer(minLength: 0)
                 TextField("例如：香菱,行秋,班尼特,砂糖", text: $names)
                     .modifier(FluentFieldStyle())
                     .frame(minWidth: 180, idealWidth: 288, maxWidth: 288)
                     .accessibilityLabel("手动指定队伍")
             }
+            // 说明占满整行，窄窗口也能保留输入框的可用宽度。
+            Text(controller == nil ? "按槽位顺序填写角色名，用逗号分隔。留空时自动识别。"
+                 : "数字槽位策略可留空。使用角色名或按队伍匹配时，建议按槽位顺序填写，用逗号分隔。")
+                .font(fluentFont(12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if let controller {
-                Text("手柄推荐直接选择 1～4 号位策略。使用角色名策略时，建议按实际顺序填写队伍。")
+                Text(controller.usesMouseLook
+                     ? "手柄战斗使用「键盘和鼠标」。鼠标左键释放战技，移动鼠标控制右摇杆。"
+                     : "手柄战斗使用「仅键盘」。按 R 释放战技，需手动调整镜头。")
                     .font(fluentFont(12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if controller != .keyboardOnly {
-                    Label("使用战技或盾奶位，请在系统控制器仿真和 BetterFI「手柄适配」中都选「仅键盘」。", systemImage: "exclamationmark.triangle")
-                        .font(fluentFont(12)).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
         }
         .font(fluentFont())

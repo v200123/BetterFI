@@ -233,6 +233,15 @@ final class MapRouteExecutor {
         }
     }
 
+    /// 战斗脚本和生存位使用同一个战技入口，长按时长不随输入布局变化。
+    private func skill(hold: Duration) async throws {
+        if let controller {
+            try await game.controllerSkill(controller, hold: hold)
+        } else {
+            try await game.key(kVK_ANSI_E, hold)
+        }
+    }
+
     private func advance(mode: String, distance: Double, difference: Double = 0) async throws {
         let duration = Duration.milliseconds(Int(min(max(distance * 9, 130), 475)))
         let modifier: Int?
@@ -253,7 +262,7 @@ final class MapRouteExecutor {
         if options.guardianSlot > 0, options.walkingSlot > 0, interval > .zero,
            lastGuardianSkill.map({ now - $0 >= interval }) ?? true {
             try await switchCharacter(to: options.guardianSlot)
-            try await game.key(controller?.skillKey() ?? kVK_ANSI_E, options.guardianHold ? .milliseconds(700) : .milliseconds(100))
+            try await skill(hold: options.guardianHold ? .milliseconds(700) : .milliseconds(100))
             try await Task.sleep(for: .milliseconds(330))
             try await switchCharacter(to: options.walkingSlot)
             lastGuardianSkill = .now
@@ -396,8 +405,15 @@ final class MapRouteExecutor {
             if let target = try await worker.recognize(MapScreenPoint?.self, command: .combatTarget, image: image) {
                 sawEnemy = true
                 emptyFrames = 0
-                // 手柄只打当前视野内的目标，不发送鼠标转向事件。
-                if controller == nil { try game.rotate(dx: Int(((target.x - 0.5) * 280).rounded())) }
+                // 仅键盘手柄保持原视角。混合布局可用右摇杆，按可见目标的水平偏移修正镜头。
+                if let controller {
+                    if controller.layout.usesMouseLook, let dx = ControllerCombatAim.correction(for: target.location), dx != 0 {
+                        try game.checkCombatInput()
+                        try game.rotate(dx: dx)
+                    }
+                } else {
+                    try game.rotate(dx: Int(((target.x - 0.5) * 280).rounded()))
+                }
                 try await Task.sleep(for: .milliseconds(120))
                 try await fight(commands)
             } else {
@@ -424,7 +440,7 @@ final class MapRouteExecutor {
                     try await Task.sleep(for: .milliseconds(115))
                 }
             case "charge", "重击": try await attack(hold: .seconds(command.seconds ?? 0.9))
-            case "e", "skill", "战技": try await game.key(controller?.skillKey() ?? kVK_ANSI_E, hold)
+            case "e", "skill", "战技": try await skill(hold: hold)
             case "q", "burst", "爆发": try await game.key(controller?.key(.north) ?? kVK_ANSI_Q, hold)
             case "jump", "j", "跳跃": try await game.key(jumpKey, hold)
             case "dash", "冲刺": try await game.key(dashKey, hold)

@@ -187,6 +187,14 @@ final class GameProbeModel {
     var controllerPickEnabled: Bool { controllerMode.pickEnabled }
     /// 共用「仅键盘」或「键盘和鼠标」映射，启动时兼容旧版的七圣 Y 键偏好。
     private(set) var controllerLayout = ControllerKeyboardLayout.selected()
+    /// 仅在开始手柄自动任务时同步方案。手动导航和实时任务始终使用已确认的布局。
+    var autoSwitchControllerLayout = UserDefaults.standard.object(forKey: "AutoSwitchControllerLayout") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoSwitchControllerLayout, forKey: "AutoSwitchControllerLayout") }
+    }
+    /// 让策略预检、脚本仓库预览和下一次任务使用同一套映射。
+    var automationLayout: ControllerKeyboardLayout {
+        controllerMode.enabled && autoSwitchControllerLayout ? .keyboardMouse : controllerLayout
+    }
     /// 配置变化后，识别中的旧帧不能按另一套映射提交。
     @ObservationIgnored private var controllerRevision: UInt64 = 0
     /// 菜单栏和识别状态显示当前输入模式。
@@ -639,7 +647,13 @@ final class GameProbeModel {
 
     /// 预览和实际发键使用原有的同一项偏好，七圣运行期间保持开局映射。
     func setControllerLayout(_ layout: ControllerKeyboardLayout) {
-        guard !tcgRunning, !redemption.running, !autoFightRunning, layout != controllerLayout else { return }
+        guard !controllerModeLocked else { return }
+        saveControllerLayout(layout)
+    }
+
+    /// 允许任务在系统确认切换后同步本机偏好，同时使之前的实时帧失效。
+    private func saveControllerLayout(_ layout: ControllerKeyboardLayout) {
+        guard layout != controllerLayout else { return }
         UserDefaults.standard.set(layout.rawValue, forKey: ControllerKeyboardLayout.storageKey)
         controllerLayout = layout
         controllerRevision &+= 1
@@ -893,9 +907,10 @@ final class GameProbeModel {
 
         let reference = autoFightSettings.strategy
         let automatic = CombatStrategyLibrary.isAutomatic(reference)
-        let controller = controllerMode.enabled ? MapRouteController(layout: controllerLayout, pickEnabled: controllerPickEnabled) : nil
+        let controller = controllerMode.enabled ? MapRouteController(layout: automationLayout, pickEnabled: controllerPickEnabled) : nil
         var options = autoFightSettings.options
         options.pickDuringCombat = autoPickEnabled && (controller?.pickEnabled ?? true)
+        if controller != nil { options.targetEnemies = autoFightSettings.controllerCamera }
         dismissToast()
         autoFightRunning = true
         run(in: app, allowWhilePicking: true, onFinish: { self.autoFightRunning = false }) { app in
@@ -906,7 +921,7 @@ final class GameProbeModel {
             }.value
             try Task.checkCancellation()
             if !automatic { try controller?.validateCombat(strategies) }
-            let game = try await self.prepareMapGame(app)
+            let game = try await self.prepareMapGame(app, useController: controller != nil)
             if controller != nil { try game.requireControllerGame() }
             let worker = MapRecognitionWorker(scene: .teyvat, method: "SIFT")
             let task = AutoFightTask(game: game, worker: worker, status: { self.status = $0 }, pick: { image in
@@ -2117,7 +2132,7 @@ final class GameProbeModel {
         run(allowWhilePicking: true) { app in
             self.maps.executionMessage = "正在准备「\(route.name)」，请切回原神。"
             do {
-                let game = try await self.prepareMapGame(app)
+                let game = try await self.prepareMapGame(app, useController: options.useController == true)
                 try await self.executeRoute(route, options: options, game: game)
                 self.maps.executionMessage = self.status
             } catch is CancellationError {
@@ -2141,13 +2156,14 @@ final class GameProbeModel {
         }
         let options = maps.options
         run(allowWhilePicking: true) { app in
-            try await self.executeMapGroup(group, entries: entries, options: options, app: app)
+            let game = try await self.prepareMapGame(app, useController: options.useController == true)
+            try await self.executeMapGroup(group, entries: entries, options: options, game: game)
         }
     }
 
     /// 由调度器或一条龙调用，等待组内所有启用项完成，沿用重试、重复次数和通知逻辑。
     private func executeMapGroup(_ group: MapDispatchGroup, entries: [MapDispatchGroup.Entry],
-                                 options: MapRouteOptions, app: NSRunningApplication) async throws {
+                                 options: MapRouteOptions, game: MapGameSession) async throws {
         maps.executionMessage = "正在准备「\(group.name)」，请保持原神在前台。"
         // 在配置组层汇总，避免每个子任务结束都推送一份摘要。
         let started = ContinuousClock.now
@@ -2162,7 +2178,6 @@ final class GameProbeModel {
             if !finished { maps.executionMessage = message + " · " + (maps.executionMessage ?? "") }
             notifications.post("group.end", message, success: finished)
         }
-        let game = try await prepareMapGame(app)
         for entry in entries {
             try Task.checkCancellation()
             let url = entry.kind == .script
@@ -2208,10 +2223,18 @@ final class GameProbeModel {
         run(in: app, allowWhilePicking: true, onFinish: {
             self.oneDragon.finish(cancelled: Task.isCancelled)
         }) { app in
+            // 开始前统一确认布局和窗口，避免每个组重复打开游戏设置。
+            let game: MapGameSession
+            do {
+                game = try await self.prepareMapGame(app, useController: options.useController == true)
+            } catch {
+                self.oneDragon.message = error.localizedDescription
+                throw error
+            }
             try await self.oneDragon.execute(steps) { group in
                 try Task.checkCancellation()
                 guard !app.isTerminated else { throw MapRouteError("原神已退出。") }
-                try await self.executeMapGroup(group, entries: group.entries, options: options, app: app)
+                try await self.executeMapGroup(group, entries: group.entries, options: options, game: game)
             }
             self.status = self.oneDragon.message
         }
@@ -2227,7 +2250,7 @@ final class GameProbeModel {
         guard canStartMapTask else { return }
         let options = maps.options
         run(allowWhilePicking: true) { app in
-            let game = try await self.prepareMapGame(app)
+            let game = try await self.prepareMapGame(app, useController: options.useController == true)
             try await self.executeMapScript(url, options: options, game: game)
             self.status = "地图脚本「\(url.lastPathComponent)」已完成。"
         }
@@ -2310,11 +2333,24 @@ final class GameProbeModel {
         showToast(error.localizedDescription)
     }
 
-    private func prepareMapGame(_ app: NSRunningApplication) async throws -> MapGameSession {
+    /// 所有会发键的手柄路线和独立战斗统一走这里。设置窗口关闭后再创建游戏截图会话。
+    private func prepareMapGame(_ app: NSRunningApplication, useController: Bool) async throws -> MapGameSession {
         let windowID = captureConnection?.window.id
         try requireScreenAccess()
         try requireInputAccess()
         try await prepareInput(in: app)
+        if useController && controllerMode.enabled && autoSwitchControllerLayout {
+            status = "正在确认原神的「键盘和鼠标」控制方案…"
+            do {
+                try await GameControllerScheme.selectKeyboardMouse(in: app) {
+                    self.saveControllerLayout(.keyboardMouse)
+                }
+            } catch {
+                if !Task.isCancelled { showToast(error.localizedDescription) }
+                throw error
+            }
+        }
+        try Task.checkCancellation()
         return try await MapGameSession(app: app, windowID: windowID)
     }
 
@@ -2333,7 +2369,7 @@ final class GameProbeModel {
     /// 直接运行、调度器和 JS 路线均需检查本机手柄偏好。
     private func routeController(for route: MapRoute, options: MapRouteOptions) throws -> MapRouteController? {
         let needsPickup = route.autoPickEnabled(options.autoPick) || route.points.contains { $0.action == "pick_around" }
-        return try MapRouteController.resolve(options: options, enabled: controllerMode.enabled, layout: controllerLayout,
+        return try MapRouteController.resolve(options: options, enabled: controllerMode.enabled, layout: automationLayout,
                                               needsPickup: needsPickup, pickEnabled: controllerPickEnabled)
     }
 

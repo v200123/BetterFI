@@ -22,9 +22,6 @@ struct MapRouteController {
         guard options.partyName.isEmpty else { throw MapRouteError("手柄跑图暂不支持自动换队，请清空运行设置中的队伍名称。") }
         guard (options.varesaSlot ?? 0) == 0 else { throw MapRouteError("手柄跑图请将「瓦雷莎赶路」改为「未指定」。") }
         guard options.gadgetIntervalSeconds == 0 else { throw MapRouteError("手柄跑图请将「定时使用小道具」设为 0 秒。") }
-        if options.guardianSlot > 0 && options.walkingSlot > 0 && options.guardianIntervalSeconds > 0 {
-            _ = try Self(layout: layout, pickEnabled: pickEnabled).skillKey()
-        }
         return Self(layout: layout, pickEnabled: pickEnabled)
     }
 
@@ -52,7 +49,6 @@ struct MapRouteController {
         }
         let commands = try MapCombatCommands.parse(script, controller: true)
         for command in commands {
-            if ["e", "skill", "战技"].contains(command.name) { _ = try skillKey() }
             if command.name == "keypress(f)" && !pickEnabled {
                 throw MapRouteError("路线含 F 拾取，请先开启「手柄拾取」。")
             }
@@ -60,13 +56,8 @@ struct MapRouteController {
         return commands
     }
 
-    /// 右扳机仅在系统提供键盘映射时可用。
-    func skillKey() throws -> Int {
-        guard let code = layout.rightTriggerCode else {
-            throw MapRouteError("手柄元素战技需要在系统和 BetterFI 同时选择「仅键盘」。")
-        }
-        return code
-    }
+    /// 两种方案分别通过键盘或鼠标发送右扳机，按压时长由策略决定。
+    var skillInput: ControllerKeyboardLayout.RightTrigger { layout.rightTrigger }
 
     /// 与手柄设置预览、按键宏共用面键和肩键映射。
     func key(_ button: PlayCoverGame.EmulatedControllerButton) -> Int {

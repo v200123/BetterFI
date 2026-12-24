@@ -32,6 +32,8 @@ struct MapRouteControllerChecks {
         options.recoverAtStatue = true
         options.walkingSlot = 1
         options.guardianSlot = 4
+        options.guardianHold = true
+        options.guardianIntervalSeconds = 12
         options.cooldownHours = 24
         precondition((try? MapRouteController.resolve(options: options, enabled: false, layout: .keyboardOnly,
                                                        needsPickup: true, pickEnabled: true)) == nil)
@@ -53,6 +55,10 @@ struct MapRouteControllerChecks {
             let keyboard = layout == .keyboardOnly
             precondition(controller.key(.east) == (keyboard ? kVK_ANSI_N : kVK_ANSI_F))
             precondition(controller.key(.west) == (keyboard ? kVK_ANSI_V : kVK_ANSI_Q))
+            // 两种手柄布局都有 RT，混合布局的 R 仍为 RB，不允许冒充战技或按键宏的 RT。
+            precondition(controller.skillInput == (keyboard ? .key(kVK_ANSI_R) : .leftMouse))
+            precondition(layout.rightTriggerCode == (keyboard ? kVK_ANSI_R : nil))
+            precondition(layout.usesMouseLook == !keyboard)
             precondition(controller.key(.rightShoulder) == (keyboard ? kVK_ANSI_E : kVK_ANSI_R))
             precondition(controller.key(.south) == kVK_Space)
             let w = kVK_ANSI_W, a = kVK_ANSI_A, s = kVK_ANSI_S, d = kVK_ANSI_D
@@ -70,9 +76,11 @@ struct MapRouteControllerChecks {
             point.actionParameters = "attack(1.0),wait(0.65)"
             route.points = [point]
             try MapRouteActions.validate(route, options: options, controller: controller)
-            route.points[0].actionParameters = "e(hold)"
-            let skillAllowed = (try? MapRouteActions.validate(route, options: options, controller: controller)) != nil
-            precondition(skillAllowed == keyboard)
+            // 同时覆盖战技短按、长按、指定时长和上游脚本中的按住组合。
+            route.points[0].actionParameters = "e,skill(hold),战技(0.5),keydown(e),wait(1.2),keyup(e)"
+            try MapRouteActions.validate(route, options: options, controller: controller)
+            let skills = try controller.commands(for: route.points[0], options: options)
+            precondition(skills.map(\.seconds) == [nil, 0.8, 0.5, 1.2])
             // 拾取走 X 白名单，成对按键合并成一次有时限的按压。
             route.points[0].actionParameters = "keypress(VK_F), keydown(w),wait(0.5),keyup(w), keypress(space),keypress(q)"
             let mapped = try controller.commands(for: route.points[0], options: options)
@@ -90,9 +98,10 @@ struct MapRouteControllerChecks {
             let defaultFight = try controller.commands(for: route.points[0], options: options)
             precondition(defaultFight.first?.name == "attack")
             var custom = options
-            custom.fightStrategy = "q"
+            custom.fightStrategy = "2 e(hold),q"
             let strategy = try controller.commands(for: route.points[0], options: custom)
-            precondition(strategy.first?.name == "q")
+            precondition(strategy.map(\.name) == ["e", "q"] && strategy.first?.seconds == 0.8)
+            precondition(strategy.allSatisfy { $0.slot == 2 })
             route.points.append(MapRoutePoint(x: 5, y: 5, type: "orientation"))
             try MapRouteActions.validate(route, options: options, controller: controller)
             route.points[1].x += 1

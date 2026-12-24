@@ -46,7 +46,7 @@ struct MapRouteSettingsView: View {
                 slot("挖矿", selection: $options.miningSlot, automatic: true)
                 slot("聚集材料", selection: $options.lootSlot)
                 if options.useController == true {
-                    Text("战斗点只攻击视野内有血条的目标。路线和本机策略均为空时使用当前角色普攻 \(MapRouteController.defaultFight)。")
+                    Text("使用「键盘和鼠标」时，战斗点仅在可见敌人偏离画面中心时水平微调镜头，不改变寻路。路线和本机策略均为空时使用当前角色普攻 \(MapRouteController.defaultFight)。")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 TextField("自动战斗策略", text: $options.fightStrategy, axis: .vertical)

@@ -73,6 +73,29 @@ final class MapGameSession {
         }
     }
 
+    /// 路线、生存位与独立战斗共用 RT。仅键盘发 R，混合布局按住鼠标左键。
+    func controllerSkill(_ controller: MapRouteController, hold: Duration) async throws {
+        try requireControllerGame()
+        switch controller.skillInput {
+        case .key(let code):
+            try await key(code, hold)
+        case .leftMouse:
+            // 手柄捕获鼠标时系统光标可能停在窗口外。只向这一帧的游戏内容中心发送 RT。
+            let point = try screenLocation(CGPoint(x: 0.5, y: 0.5))
+            guard let top = NSScreen.screens.first?.frame.maxY else { throw PlayCoverGame.CaptureUnavailable() }
+            let hit = CGPoint(x: point.x, y: top - point.y)
+            var number = NSWindow.windowNumber(at: hit, belowWindowWithWindowNumber: 0)
+            // 本应用的识别框等穿透浮层不会接收鼠标事件，其他遮挡窗口必须阻止点击。
+            while number > 0, let panel = NSApp.window(withWindowNumber: number), panel.ignoresMouseEvents {
+                number = NSWindow.windowNumber(at: hit, belowWindowWithWindowNumber: number)
+            }
+            guard number == Int(windowID) else {
+                throw MapRouteError("原神画面中心被遮挡，请移开遮挡窗口后再使用手柄战技。")
+            }
+            try await pressMouse(at: point, button: .left, down: .leftMouseDown, up: .leftMouseUp, hold: hold)
+        }
+    }
+
     /// 路线上的自动拾取与实时拾取共用手柄按键，不改变路线的其他输入。
     func pickWithController(layout: ControllerKeyboardLayout = .selected()) async throws -> Bool {
         try requireControllerGame()

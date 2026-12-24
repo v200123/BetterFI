@@ -11,6 +11,10 @@ final class AutoFightSettings {
     var strategy = UserDefaults.standard.string(forKey: prefix + "Strategy") ?? CombatStrategyLibrary.automatic {
         didSet { Self.save(strategy, "Strategy") }
     }
+    /// 混合布局的右摇杆微调独立于键鼠索敌设置，切换方案不覆盖用户原有偏好。
+    var controllerCamera = UserDefaults.standard.object(forKey: prefix + "ControllerCamera") as? Bool ?? true {
+        didSet { Self.save(controllerCamera, "ControllerCamera") }
+    }
     /// 手动队伍按游戏内槽位顺序保存，留空使用识别结果。
     var teamNames = UserDefaults.standard.string(forKey: prefix + "TeamNames") ?? "" {
         didSet { Self.save(teamNames, "TeamNames") }

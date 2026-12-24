@@ -11,6 +11,10 @@ final class MapGameSession {
     private(set) var presses: [CombatInput] = []
     /// 键鼠策略释放按键的次数。
     private(set) var releases = 0
+    /// 混合布局按住鼠标左键的时长。
+    private(set) var skillHolds: [Duration] = []
+    /// 混合布局请求的水平镜头调整。
+    private(set) var rotations: [Int] = []
     /// 模拟录制时的原始像素比例。
     let combatWindowScale = 1.0
     /// 可由测试指定的前台状态。
@@ -46,6 +50,19 @@ final class MapGameSession {
         if simulateHold { try await Task.sleep(for: duration) }
     }
 
+    /// 保留 RT 的输入设备与按压时长。取消时也需要成对释放左键。
+    func controllerSkill(_ controller: MapRouteController, hold: Duration) async throws {
+        switch controller.skillInput {
+        case .key(let code):
+            try await key(code, hold)
+        case .leftMouse:
+            let up = try beginCombatInput(.mouse(0))
+            defer { release(up) }
+            skillHolds.append(hold)
+            if simulateHold { try await Task.sleep(for: hold) }
+        }
+    }
+
     /// 模拟键鼠录制，空事件只作为释放凭据。
     func beginCombatInput(_ input: CombatInput, at: CGPoint? = nil) throws -> CGEvent {
         try checkCombatInput()
@@ -70,8 +87,12 @@ final class MapGameSession {
     func moveCombatPointer(to point: CGPoint, held: [CombatInput]) throws -> CGPoint { fatalError("不应移动鼠标") }
     /// 手柄模式不允许鼠标扫视。
     func holdSkillAndSweep() async throws { fatalError("不应使用鼠标扫视") }
-    /// 即使沿用键鼠索敌配置，手柄也不能旋转镜头。
-    func rotate(dx: Int, dy: Int = 0) throws { fatalError("不应旋转镜头") }
+    /// 混合布局只允许有限的水平调整。
+    func rotate(dx: Int, dy: Int = 0) throws {
+        try checkCombatInput()
+        precondition(dy == 0 && abs(dx) <= 40)
+        rotations.append(dx)
+    }
 }
 
 /// 以帧序列替代游戏识别进程，同时保留生产代码的返回值解码。
@@ -87,6 +108,8 @@ final class MapRecognitionWorker {
     private(set) var frames = 0
     /// 默认从第二帧发现敌人，第三帧进入第一轮。
     var enemyFrames: Set<Int> = [2, 3]
+    /// 可见敌人的归一化血条中心。
+    var location = CGPoint(x: 0.4, y: 0.2)
     /// 这些帧表示过场或菜单，不能作为清场证据。
     var unavailableFrames: Set<Int> = []
     /// 条件策略请求次数。
@@ -108,7 +131,7 @@ final class MapRecognitionWorker {
         switch command {
         case .combatFrame:
             frames += 1
-            let target = enemyFrames.contains(frames) ? #"{"x":0.4,"y":0.2}"# : "null"
+            let target = enemyFrames.contains(frames) ? #"{"x":\#(location.x),"y":\#(location.y)}"# : "null"
             text = """
             {"playable":\(!unavailableFrames.contains(frames)),"target":\(target),"partyOpen":false,
              "partyLoading":false,"eliteExperience":false,"swimming":false,"reviveCandidate":false}
@@ -151,18 +174,27 @@ struct MapRouteTeleporter {
 /// 测试实际独立战斗执行器，输入、画面和条件返回值全部隔离。
 @main @MainActor
 enum AutoFightExecutionChecks {
-    /// 仅键盘布局包含战技所需的右扳机映射。
+    /// 仅键盘布局由 R 提供右扳机。
     private static let pad = MapRouteController(layout: .keyboardOnly, pickEnabled: true)
 
-    /// 控制器模式故意保留索敌开关，用来验证启动时能隔离键鼠设置。
+    /// 键盘和鼠标布局由鼠标左键提供右扳机。
+    private static let mixed = MapRouteController(layout: .keyboardMouse, pickEnabled: true)
+
+    /// 保留编队检测和旋转索敌选项，验证不同手柄布局会隔离键鼠专属操作。
     private static func run(_ game: MapGameSession, _ worker: MapRecognitionWorker, _ script: String,
                             autoMatch: Bool = false, timeout: Duration = .seconds(5),
                             controller: MapRouteController? = pad, detectFinish: Bool = true,
+                            tracking: Bool = true, guardian: Bool = false,
                             pick: ((CGImage) async throws -> Bool)? = nil) async throws -> String {
         var status = ""
         var settings = AutoFightTask.Options()
         settings.timeout = timeout
-        settings.targetEnemies = controller != nil
+        settings.targetEnemies = controller != nil && tracking
+        settings.targetLostDelay = .milliseconds(200)
+        if guardian {
+            settings.guardianSlot = 2
+            settings.guardianHold = true
+        }
         settings.detectFinish = detectFinish
         if autoMatch { settings.teamOverride = "安柏,凯亚,丽莎,砂糖" }
         settings.drawRecognition = false
@@ -190,12 +222,41 @@ enum AutoFightExecutionChecks {
             let script = "丽莎 e; 凯亚 q; 砂糖 attack; 安柏 charge(0.1),jump,dash,walk(wa,0.1)"
             let result = try await run(game, worker, script, autoMatch: true, timeout: .seconds(8))
             let expected = [
-                [pad.slotKey(3)], [try pad.skillKey()], [pad.slotKey(2)], [pad.key(.north)],
+                [pad.slotKey(3)], [kVK_ANSI_R], [pad.slotKey(2)], [pad.key(.north)],
                 [pad.slotKey(4)], [pad.key(.east)], [pad.slotKey(1)], [pad.key(.east)],
                 [pad.key(.south)], [pad.key(.rightShoulder)], [pad.key(.stickUp), pad.key(.stickLeft)]
             ]
-            precondition(game.events == expected && game.presses.isEmpty)
+            precondition(game.events == expected && game.presses.isEmpty && game.rotations.isEmpty)
             precondition(worker.frames == 9 && result.contains("已检测"))
+        }
+
+        // 同一执行器中核对盾奶长按、普通战技、混合布局面键和右摇杆水平纠偏。
+        do {
+            let game = MapGameSession(), worker = MapRecognitionWorker()
+            let result = try await run(game, worker, "安柏 e,q,dash", autoMatch: true,
+                                       controller: mixed, guardian: true)
+            precondition(game.events == [[mixed.slotKey(2)], [mixed.slotKey(1)], [kVK_ANSI_E], [kVK_ANSI_R]])
+            precondition(game.skillHolds == [.milliseconds(800), .milliseconds(90)])
+            precondition(game.presses == [.mouse(0), .mouse(0)] && game.releases == 2)
+            precondition(game.rotations.first == -18 && result.contains("已检测"))
+        }
+
+        // 关闭追踪时，混合布局仍能长按 RT，丢失血条后不旋转并依原条件结束。
+        do {
+            let game = MapGameSession(), worker = MapRecognitionWorker()
+            let result = try await run(game, worker, "e(hold)", controller: mixed, tracking: false)
+            precondition(game.skillHolds == [.milliseconds(800)] && game.rotations.isEmpty)
+            precondition(game.releases == 1 && worker.frames == 9 && result.contains("已检测"))
+        }
+
+        // 始终没有敌人时，只进行一次水平试探。过场中的画面不可用于旋转。
+        do {
+            let game = MapGameSession(), worker = MapRecognitionWorker()
+            worker.enemyFrames = []
+            worker.unavailableFrames = [3, 4]
+            let result = try await run(game, worker, "1 e", timeout: .seconds(2), controller: mixed)
+            precondition(game.rotations == [20, -40, 20])
+            precondition(game.skillHolds.isEmpty && game.events.isEmpty && result.contains("时限"))
         }
 
         // 从未观察到交战的画面不会被视为清场，也不能在超时后触发拾取。
@@ -221,7 +282,7 @@ enum AutoFightExecutionChecks {
             let game = MapGameSession(), worker = MapRecognitionWorker()
             let script = #"{"info":{"name":"槽位"},"actions":[{"character":"2","action":"e,check"}]}"#
             let result = try await run(game, worker, script)
-            let skill = try pad.skillKey()
+            let skill = kVK_ANSI_R
             precondition(game.events == [[pad.slotKey(2)], [skill]])
             precondition(worker.conditionReads == 1 && result.contains("已检测"))
         }
@@ -269,6 +330,22 @@ enum AutoFightExecutionChecks {
             } catch is CancellationError {}
             precondition(game.events == [[pad.key(.east)]] && game.presses.isEmpty)
         }
-        print("独立战斗执行检查通过，已覆盖手柄出招、条件策略、脱战判定、失焦、超时和取消。")
+        // 在混合布局的长按战技期间停止，不能遗留鼠标按下状态，也不再转向或出招。
+        do {
+            let game = MapGameSession(), worker = MapRecognitionWorker()
+            game.simulateHold = true
+            let task = Task { try await run(game, worker, "e(5),q", controller: mixed, detectFinish: false) }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while game.skillHolds.isEmpty && .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let turns = game.rotations
+            task.cancel()
+            do {
+                _ = try await task.value
+                fatalError("取消未生效")
+            } catch is CancellationError {}
+            precondition(game.presses == [.mouse(0)] && game.releases == 1)
+            precondition(game.events.isEmpty && game.rotations == turns)
+        }
+        print("独立战斗执行检查通过，已覆盖两种手柄布局、水平索敌、条件策略、脱战判定、失焦、超时和取消。")
     }
 }

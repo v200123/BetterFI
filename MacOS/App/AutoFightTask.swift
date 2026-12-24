@@ -11,7 +11,7 @@ final class AutoFightTask {
         var timeout: Duration = .seconds(120)
         /// 是否按战斗界面判断结束。
         var detectFinish = true
-        /// 键鼠模式下持续索敌。
+        /// 键鼠或手柄混合布局下持续索敌。
         var targetEnemies = true
         /// 由用户按槽位填写的角色名单。
         var teamOverride = ""
@@ -129,6 +129,8 @@ final class AutoFightTask {
     private var battleStarted = ContinuousClock.now
     /// 最近一次索敌时间。
     private var lastSeek = ContinuousClock.now
+    /// 手柄混合布局单独跟踪水平偏差与有限搜索进度。
+    private var controllerAim = ControllerCombatAim()
     /// 开始连续丢失目标的时刻。
     private var lostTargetAt: ContinuousClock.Instant?
     /// 因血条仍可见而跳过编队探测的次数。
@@ -169,18 +171,20 @@ final class AutoFightTask {
         var options = options
         if let controller {
             try game.requireControllerGame()
-            // 手柄界面不使用键鼠编队探测、右键旋转、游泳快捷键识别或爆发就绪检测。
-            options.targetEnemies = false
+            // 手柄混合布局只使用鼠标模拟右摇杆。限制采样频率，等待镜头变化反映在新截图上。
+            options.targetEnemies = controller.layout.usesMouseLook && options.targetEnemies
+            options.targetInterval = max(.milliseconds(150), options.targetInterval)
+            // 手柄界面不使用键鼠编队探测、游泳快捷键识别或爆发就绪检测。
             options.finish.turnToFindEnemy = false
             options.detectSwimming = false
             options.guardianBurst = false
-            if options.guardianSlot != nil { _ = try controller.skillKey() }
         }
         let strategy = try await prepareFight(strategies, autoMatch: autoMatch, options: options)
         // 只校验已经选中的策略，策略库里无关的键鼠录制不应拦截本次启动。
         try controller?.validateCombat([strategy])
         battleStarted = .now
         lastCheck = battleStarted
+        if controller != nil { lastSeek = battleStarted - options.targetInterval }
         sawEliteExperience = false
         limitSearchMisses = strategy.conditional == nil && !strategy.recording
         let settings = options
@@ -251,9 +255,11 @@ final class AutoFightTask {
         }) else { throw MapRouteError("当前队伍没有可执行此策略的角色。") }
         // 手柄没有键鼠的编队探测。需要先确认交战，避免把进场动画或空白帧当成清场。
         if controller != nil && options.detectFinish {
-            status("自动战斗 · 手柄模式等待敌人血条，请将镜头转向敌人")
+            status(options.targetEnemies ? "自动战斗 · 正在水平寻找敌人，若未找到请手动调整镜头" :
+                   "自动战斗 · 手柄模式等待敌人血条，请将镜头转向敌人")
             while true {
                 let frame = try await inspect()
+                _ = try steerController(frame, options: options)
                 if frame.playable && frame.target != nil { break }
                 try await pause(.milliseconds(200))
             }
@@ -420,14 +426,16 @@ final class AutoFightTask {
         let frame = try await inspect()
         guard frame.playable else { return false }
         if controller != nil {
-            // 手柄不会切换到编队界面。至少六帧可操作且血条连续消失才结束。
-            guard frame.target == nil else { return false }
-            for _ in 1..<6 {
+            // 手柄不打开编队界面。至少六帧可操作且血条连续消失才结束，最后一次转向后再补一帧。
+            var sample = frame
+            for index in 1...6 {
+                let moved = try steerController(sample, options: options)
+                guard sample.playable, sample.target == nil else { return false }
+                if index == 6 && !moved { return true }
                 try await pause(.milliseconds(220))
-                let next = try await inspect()
-                guard next.playable, next.target == nil else { return false }
+                sample = try await inspect()
             }
-            return true
+            return sample.playable && sample.target == nil
         }
         if finish.skipWhileEnemyVisible && frame.target != nil && visibleSkips < 5 {
             visibleSkips += 1
@@ -518,6 +526,19 @@ final class AutoFightTask {
         }
     }
 
+    /// 只在手柄混合布局下调整水平视角。过场、关闭追踪或失焦时不移动鼠标。
+    private func steerController(_ frame: Frame, options: Options) throws -> Bool {
+        guard controller?.layout.usesMouseLook == true, options.targetEnemies, frame.playable else { return false }
+        let now = ContinuousClock.now
+        guard now - lastSeek >= options.targetInterval else { return false }
+        lastSeek = now
+        let dx = controllerAim.horizontalDelta(target: frame.target?.location, at: now, delay: options.targetLostDelay)
+        guard dx != 0 else { return false }
+        try game.checkCombatInput()
+        try game.rotate(dx: dx, dy: 0)
+        return true
+    }
+
     /// 优先跟踪血条，失去目标一段时间后才搜索。
     private func seek(_ frame: Frame, options: Options) async throws {
         let now = ContinuousClock.now
@@ -545,6 +566,8 @@ final class AutoFightTask {
 
     /// 在按键已释放的出招间隔处理脚下提示，拾取与索敌复用当前帧。
     private func serviceCombatFrame(_ frame: Frame, options: Options) async throws {
+        // 拾取可能会重新截图，先按当前帧处理手柄镜头。
+        if controller != nil { _ = try steerController(frame, options: options) }
         if options.pickDuringCombat, .now >= nextBattlePickup, let pick {
             if frame.playable, options.loot.eliteOnly != .noPickup || sawEliteExperience, let image = lastCombatImage {
                 _ = try await pick(image)
@@ -1060,7 +1083,7 @@ final class AutoFightTask {
                 if rule == .skip { return }
                 if rule == .wait { try await pause(ready - .now, combat: options) }
             }
-            try await game.keys(keys, hold)
+            try await game.controllerSkill(controller, hold: hold)
             // 手柄 HUD 无键鼠版冷却数字，使用角色表或手动冷却配置。
             if let selectedSlot { noteSkill(slot: selectedSlot) }
         case .attack(let duration):

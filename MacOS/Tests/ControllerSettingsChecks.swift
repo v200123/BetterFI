@@ -9,7 +9,7 @@ struct ControllerSettingsChecks {
         node.children.reduce(node.name == "ControllerSettingsControl" ? 1 : 0) { $0 + countControls(in: $1) }
     }
 
-    /// 用与通用设置相同的卡片和字体，在内存中实际布局单选表、确认键和三个开关。
+    /// 用与通用设置相同的卡片和字体，在内存中实际布局单选表、确认键和四个开关。
     private static func measure(width: CGFloat, layout: ControllerKeyboardLayout, locked: Bool) -> CGFloat {
         let theme = FluentTheme(dark: locked)
         let card = FluentCard(expanded: .constant(true), hasIcon: true,
@@ -20,7 +20,8 @@ struct ControllerSettingsChecks {
         } header: {
             Text("手柄适配")
         } contents: {
-            ControllerSettingsControl(modeEnabled: true, layout: .constant(layout), confirm: .constant(locked ? "B" : "A"),
+            ControllerSettingsControl(modeEnabled: true, layout: .constant(layout),
+                                      autoSwitchControllerLayout: .constant(!locked), confirm: .constant(locked ? "B" : "A"),
                                       storyEnabled: .constant(!locked), pickEnabled: .constant(locked),
                                       redeemEnabled: .constant(true), locked: locked)
         }
@@ -118,11 +119,13 @@ struct ControllerSettingsChecks {
         precondition(buttons.map(\.rawValue) == ["A", "B", "X", "Y", "LB", "RB"])
         precondition(buttons.map { $0.key(for: .keyboardOnly).name } == ["空格", "N", "V", "B", "Q", "E"])
         precondition(buttons.map { $0.key(for: .keyboardMouse).name } == ["空格", "F", "Q", "E", "Tab", "R"])
-        for width: CGFloat in [380, 420, 720] {
+        precondition(ControllerKeyboardLayout.keyboardOnly.rightTriggerLabel == "R")
+        precondition(ControllerKeyboardLayout.keyboardMouse.rightTriggerLabel == "左键")
+        for width: CGFloat in [340, 380, 420, 720] {
             let normal = measure(width: width, layout: .keyboardOnly, locked: false)
             let locked = measure(width: width, layout: .keyboardMouse, locked: true)
             precondition(locked > normal, "对局中应显示设置锁定提示")
         }
-        print("首页总开关、旧设置迁移、关闭与恢复、四种宽度、通用设置、两套映射和任务锁定检查通过。")
+        print("首页总开关、旧设置迁移、关闭与恢复、四种宽度、通用设置、两套映射、自动切换和任务锁定检查通过。")
     }
 }

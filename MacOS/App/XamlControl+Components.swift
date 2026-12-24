@@ -164,6 +164,7 @@ extension XamlControl {
         return ControllerSettingsControl(
             modeEnabled: model.controllerMode.enabled,
             layout: Binding(get: { model.controllerLayout }, set: model.setControllerLayout),
+            autoSwitchControllerLayout: Bindable(model).autoSwitchControllerLayout,
             confirm: Binding(get: { model.storySettings.controllerConfirm.rawValue },
                              set: { model.setStorySetting(.controllerConfirm, value: $0) }),
             storyEnabled: Binding(get: { model.storySettings.enabled(.controllerInput) },
@@ -172,7 +173,7 @@ extension XamlControl {
             redeemEnabled: Binding(get: {
                 model.controllerMode.redeemPreferred(preference: model.redemption.controller, story: model.storySettings.enabled(.controllerInput))
             }, set: { model.redemption.controller = $0 }),
-            locked: model.tcgRunning || model.redemption.running || model.autoFightRunning
+            locked: model.controllerModeLocked
         )
     }
 

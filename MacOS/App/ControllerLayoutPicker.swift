@@ -6,6 +6,8 @@ struct ControllerSettingsControl: View {
     let modeEnabled: Bool
     /// 剧情、拾取和七圣共用的 macOS 控制方案。
     @Binding var layout: ControllerKeyboardLayout
+    /// 在指定的手柄自动任务启动时，允许同步游戏和 BetterFI 的控制方案。
+    @Binding var autoSwitchControllerLayout: Bool
     /// 剧情、邀约和七圣共用的游戏确认键，与键盘方案无关。
     @Binding var confirm: String
     /// 保留原有的剧情和拾取两个独立偏好。
@@ -24,8 +26,13 @@ struct ControllerSettingsControl: View {
                 Text("首页的「手柄模式」已关闭。这里的设置会保留，开启后生效。")
                     .font(fluentFont(12, .semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            label("macOS 控制方案", "在「原神 → 设置 → 游戏控制」中开启控制器仿真，并在这里选择相同的方案。剧情、拾取、七圣召唤、兑换码和按键宏共用。")
+            label("macOS 控制方案", "在「原神 → 设置 → 游戏控制」中开启控制器仿真。手动切换时，请在两边选择相同的方案。")
             ControllerLayoutPicker(layout: $layout).disabled(locked)
+            inputSwitch("自动任务使用键盘和鼠标",
+                        "启动手柄自动战斗、一条龙或全自动手柄跑图时，通过辅助功能将原神「游戏控制」和 BetterFI 同步为「键盘和鼠标」。任务结束后保留此方案。关闭后沿用手动选择。",
+                        $autoSwitchControllerLayout)
+                .disabled(locked)
+            Divider()
             HStack(spacing: 16) {
                 label("原神手柄确认键", "按游戏里的确认提示选择，适用于剧情、邀约和七圣召唤。")
                 Spacer(minLength: 0)
@@ -37,8 +44,8 @@ struct ControllerSettingsControl: View {
                 }
             }
             if locked {
-                Text("任务进行中，停止任务后可更改控制方案和确认键。")
-                    .font(fluentFont(12)).foregroundStyle(.secondary)
+                Text("任务结束或停止录制后，可更改控制方案、自动切换和确认键。")
+                    .font(fluentFont(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             inputSwitch("剧情手柄模式", "自动剧情和自动邀约使用手柄提示和按键。", $storyEnabled)
@@ -70,6 +77,16 @@ struct ControllerSettingsControl: View {
     }
 }
 
+extension ControllerKeyboardLayout {
+    /// 设置表与路线仓库共用右扳机的显示名称，鼠标左键在窄列中简称左键。
+    var rightTriggerLabel: String {
+        switch rightTrigger {
+        case .key: "R"
+        case .leftMouse: "左键"
+        }
+    }
+}
+
 /// 两套方案使用同一组列，预览直接读取手柄发键表。
 struct ControllerLayoutPicker: View {
     /// 仅保存 BetterFI 的选择，不修改原神或系统设置。
@@ -77,13 +94,23 @@ struct ControllerLayoutPicker: View {
     /// 表头和键名始终按相同的手柄按键顺序排列。
     static let buttons: [PlayCoverGame.EmulatedControllerButton] = [.south, .east, .west, .north, .leftShoulder, .rightShoulder]
 
-    /// 单选行显示对应的实际键盘按键，切换后立即标出当前方案。
+    /// 同一行的键盘按键和鼠标扳机使用相同的对齐和选择状态。
+    private func keyCell(_ key: String, for choice: ControllerKeyboardLayout) -> some View {
+        Text(key)
+            .font(fluentFont(13, .semibold))
+            .frame(minWidth: 26, maxWidth: .infinity, minHeight: 26)
+            .background(layout == choice ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    /// 单选行显示对应的实际按键，切换后立即标出当前方案。
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Grid(horizontalSpacing: 6, verticalSpacing: 4) {
+            Grid(horizontalSpacing: 5, verticalSpacing: 4) {
                 GridRow {
                     Text("手柄按键").gridColumnAlignment(.leading)
                     ForEach(Self.buttons, id: \.self) { Text($0.rawValue) }
+                    Text("RT")
                 }
                 .font(fluentFont(12, .semibold)).foregroundStyle(.secondary)
                 ForEach(ControllerKeyboardLayout.allCases, id: \.self) { choice in
@@ -93,17 +120,15 @@ struct ControllerLayoutPicker: View {
                             .fixedSize()
                         ForEach(Self.buttons, id: \.self) { button in
                             let key = button.key(for: choice).name
-                            Text(key)
-                                .font(fluentFont(13, .semibold))
-                                .frame(minWidth: 28, maxWidth: .infinity, minHeight: 26)
-                                .background(layout == choice ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08),
-                                            in: RoundedRectangle(cornerRadius: 4))
+                            keyCell(key, for: choice)
                                 .accessibilityLabel("手柄 \(button.rawValue) 对应键盘 \(key)")
                         }
+                        keyCell(choice.rightTriggerLabel, for: choice)
+                            .accessibilityLabel(choice.usesMouseLook ? "手柄 RT 对应鼠标左键" : "手柄 RT 对应键盘 R")
                     }
                 }
             }
-            Text("两种方案都用方向键控制十字键，用 W、A、S、D 控制左摇杆。")
+            Text("方向键控制十字键，WASD 控制左摇杆。「键盘和鼠标」方案用鼠标左键触发 RT，移动鼠标控制右摇杆。")
                 .font(fluentFont(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

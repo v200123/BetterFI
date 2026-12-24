@@ -32,7 +32,12 @@ enum AutoFightChecks {
         precondition(mapped == [[kVK_ANSI_R], [], [kVK_ANSI_B], [kVK_ANSI_R], [kVK_ANSI_N], [kVK_ANSI_E],
                                 [kVK_Space], [kVK_ANSI_N], [kVK_ANSI_W, kVK_ANSI_A], [kVK_ANSI_S], [], []])
         precondition((1...4).map(pad.slotKey) == [kVK_UpArrow, kVK_RightArrow, kVK_LeftArrow, kVK_DownArrow])
-        precondition((try? mixed.validateCombat([slots])) == nil)
+        try mixed.validateCombat([slots])
+        // 混合布局的 RT 由会话按住左键，不能把 RB 的 R 错当成战技。
+        precondition(pad.skillInput == .key(kVK_ANSI_R) && mixed.skillInput == .leftMouse)
+        let mixedSlots = try slots.commands.map { try mixed.combatKeys(for: $0.action) }
+        precondition(mixedSlots == [[], [], [kVK_ANSI_E], [], [kVK_ANSI_F], [kVK_ANSI_R],
+                                     [kVK_Space], [kVK_ANSI_F], [kVK_ANSI_W, kVK_ANSI_A], [kVK_ANSI_S], [], []])
         let basic = try load("无扳机.txt", "当前角色 attack,q,dash")
         let mixedKeys = try basic.commands.map { try mixed.combatKeys(for: $0.action) }
         precondition(mixedKeys == [[kVK_ANSI_F], [kVK_ANSI_E], [kVK_ANSI_R]])
@@ -49,7 +54,7 @@ enum AutoFightChecks {
         let json = try load("条件.json", #"{"Info":{"Name":"条件","PreActions":["1 e"]},"Actions":[{"Character":"砂糖","Action":"q","Condition":{"Expression":"battle-time() > 1"}}]}"#)
         try pad.validateCombat([json])
         precondition(json.conditional?.actions.first?.commands.first?.target == .avatar("砂糖"))
-        precondition((try? mixed.validateCombat([json])) == nil)
+        try mixed.validateCombat([json])
         let invalid = try [
             load("按键.txt", "1 attack | round(2),keyPress(f)"),
             load("方向.txt", "2 walk(ws,0.5)"),
@@ -60,14 +65,31 @@ enum AutoFightChecks {
         ]
         for strategy in invalid {
             precondition((try? pad.validateCombat([strategy])) == nil, strategy.title)
+            precondition((try? mixed.validateCombat([strategy])) == nil, strategy.title)
         }
         for text in ["5 e", "1 e(-1)", "当前角色 wait(400)", "空 round(2-1),e", "不存在的角色 q", "# 空文件"] {
             precondition((try? load("无效.txt", text)) == nil)
         }
+        // 屏顶固定血条和中心死区不转向。丢失目标时先等，最多向两侧各探一次并归位。
+        var aim = ControllerCombatAim()
+        let now = ContinuousClock.now
+        let delay = Duration.milliseconds(500)
+        precondition(aim.horizontalDelta(target: CGPoint(x: 0.92, y: 0.05), at: now, delay: delay) == 0)
+        precondition(aim.horizontalDelta(target: CGPoint(x: 0.54, y: 0.30), at: now, delay: delay) == 0)
+        precondition(aim.horizontalDelta(target: CGPoint(x: 0.92, y: 0.30), at: now, delay: delay) == 40)
+        precondition(aim.horizontalDelta(target: CGPoint(x: 0.10, y: 0.30), at: now, delay: delay) == -40)
+        let offsets = [0, 200, 500, 700, 900, 1100, 1800].map { elapsed in
+            aim.horizontalDelta(target: nil, at: now + .milliseconds(elapsed), delay: delay)
+        }
+        precondition(offsets == [0, 0, -20, 40, -20, 0, 0])
+        precondition(aim.horizontalDelta(target: CGPoint(x: 0.60, y: 0.30), at: now + .seconds(2), delay: delay) > 0)
+        precondition(aim.horizontalDelta(target: nil, at: now + .seconds(3), delay: delay) == 0)
+        precondition(aim.horizontalDelta(target: nil, at: now + .seconds(4), delay: delay) == 20)
         // 可选参数读取现有用户文件进行预检，不修改原文件。
         for file in CommandLine.arguments.dropFirst(2) {
             let items = try CombatStrategyLibrary.candidates(for: file)
             try pad.validateCombat(items)
+            try mixed.validateCombat(items)
             print(items[0].title, items[0].commands.count, "条动作")
         }
         print("独立战斗 TXT、条件 JSON、队伍匹配、键鼠录制和两种手柄映射校验通过。")

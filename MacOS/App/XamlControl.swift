@@ -185,11 +185,13 @@ struct XamlControl: View {
         case "CombatTeamControl":
             @Bindable var fight = session.model.autoFightSettings
             CombatTeamControl(names: $fight.teamNames,
-                              controller: session.model.controllerMode.enabled ? session.model.controllerLayout : nil)
+                              controller: session.model.controllerMode.enabled ? session.model.automationLayout : nil)
                 .disabled(session.model.autoFightRunning)
         case "CombatOptions":
             if session.model.controllerMode.enabled {
-                ControllerFightOptions(settings: session.model.autoFightSettings, pickEnabled: session.model.controllerPickEnabled)
+                ControllerFightOptions(settings: session.model.autoFightSettings, layout: session.model.automationLayout,
+                                       pickEnabled: session.model.controllerPickEnabled)
+                    .disabled(session.model.autoFightRunning)
             } else {
                 group(children)
             }

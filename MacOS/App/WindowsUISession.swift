@@ -130,7 +130,10 @@ final class WindowsUISession {
         switch binding {
         case "FightModeDescription":
             if model.autoFightRunning { return model.status + " · " }
-            return model.controllerMode.enabled ? "手柄模式 · 请在游戏中使用手柄，手动面向敌人 · " : "键鼠模式 · 请选择战斗策略并切回游戏 · "
+            guard model.controllerMode.enabled else { return "键鼠模式 · 请选择战斗策略并切回游戏 · " }
+            let layout = model.automationLayout
+            let follow = layout.usesMouseLook && model.autoFightSettings.controllerCamera
+            return "手柄模式 · \(layout.title) · \(follow ? "自动水平跟随" : "手动调整镜头") · "
         case "TcgModeDescription":
             // 折叠卡片也显示当前是否可以对局，切换模式不必重新加载页面。
             return model.controllerMode.enabled ? "在原神手柄模式下自动进行一场对局。" : "自动对局已禁用，请在首页开启「手柄模式」。"

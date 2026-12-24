@@ -50,9 +50,9 @@ struct MapRouteRepositoryView: View {
 
     /// 复用设置页的真实按键，防止用户把键盘 F 当成拾取。
     private var mapping: String {
-        let layout = model.controllerLayout
+        let layout = model.automationLayout
         func label(_ button: PlayCoverGame.EmulatedControllerButton) -> String { button.key(for: layout).name }
-        return "\(layout.title) · 移动 WASD · 跳跃 \(label(.south)) · 冲刺 \(label(.rightShoulder)) · 普攻 \(label(.east)) · 拾取 \(label(.west)) · 爆发 \(label(.north))"
+        return "\(layout.title) · 移动 WASD · 跳跃 \(label(.south)) · 冲刺 \(label(.rightShoulder)) · 普攻 \(label(.east)) · 拾取 \(label(.west)) · 战技 \(layout.rightTriggerLabel) · 爆发 \(label(.north))"
     }
 
     var body: some View {
@@ -64,7 +64,7 @@ struct MapRouteRepositoryView: View {
                 if loading || checking != nil { ProgressView().controlSize(.small) }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(mapping).foregroundStyle(.secondary)
+            Text(mapping).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("导入地图追踪和手动导航无需手柄。自动跑图请先检查手柄映射，传送需手动完成。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             if !reviewing {
